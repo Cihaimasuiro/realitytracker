@@ -307,7 +307,7 @@ jobs:
     name: Build ${{ matrix.platform }}
     needs: [test, fetch-maps]
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
-    runs-on: macos-15
+    runs-on: macos-15-intel
     permissions:
       contents: read
     strategy:
