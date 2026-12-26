@@ -33,7 +33,7 @@
               Icon="AppIcon.ico"
               Advertise="no" />
         </File>
-        <ProgId Id="RealityTracker.PRdemo" Description="Project Reality Demo Replay" Icon="AppIcon.ico" IconIndex="0">
+        <ProgId Id="RealityTracker.PRdemo" Description="Project Reality Demo Replay" Icon="AppExe" IconIndex="0">
           <Extension Id="PRdemo" ContentType="application/x-prdemo">
             <Verb Id="open" Command="Open" TargetFile="AppExe" Argument="&quot;%1&quot;" />
           </Extension>
