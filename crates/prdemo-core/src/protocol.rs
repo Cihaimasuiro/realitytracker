@@ -429,6 +429,48 @@ impl ProjectileType {
                 | Self::TankShell
         )
     }
+
+    #[must_use]
+    pub const fn display_label(self) -> &'static str {
+        match self {
+            Self::Unknown => "Projectile",
+            Self::MineVictimAt => "AT Mine",
+            Self::MineVictimAp => "AP Mine",
+            Self::MineRemoteAt => "Remote AT Mine",
+            Self::MineRemoteAp => "Claymore / AP Mine",
+            Self::C4Small => "C4 Charge",
+            Self::C4Large => "Satchel / IED",
+            Self::AtLight => "Light AT Rocket",
+            Self::AtHeavy => "Heavy AT Rocket",
+            Self::Atgm => "ATGM Missile",
+            Self::Aa => "AA / SAM Missile",
+            Self::Grenadier => "40mm Grenade",
+            Self::Mortar => "Mortar Shell",
+            Self::GrenadeFrag => "Frag Grenade",
+            Self::Smoke => "Smoke Grenade",
+            Self::TankShell => "Tank / Cannon Shell",
+            Self::SmokeIr => "IR Smoke",
+            Self::Other(_) => "Projectile",
+        }
+    }
+
+    /// `true` for flying ordnance (missiles, rockets, shells, mortars, grenades) that draw flight trails.
+    #[must_use]
+    pub const fn is_flight_ordnance(self) -> bool {
+        matches!(
+            self,
+            Self::AtLight
+                | Self::AtHeavy
+                | Self::Atgm
+                | Self::Aa
+                | Self::Grenadier
+                | Self::Mortar
+                | Self::GrenadeFrag
+                | Self::TankShell
+                | Self::Unknown
+                | Self::Other(_)
+        )
+    }
 }
 
 /// Squad Leader map order type (`SLORDERS (0xA3)`).

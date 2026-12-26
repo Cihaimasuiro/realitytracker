@@ -8,9 +8,9 @@ use prdemo_app::camera::FollowTarget;
 use prdemo_app::canvas::Selection;
 use prdemo_app::cli::LaunchArgs;
 use prdemo_app::hud_top::TopPopup;
-use prdemo_app::inspector::{FeedFilter, InspectorTab};
+use prdemo_app::inspector::{format_kill_feed_entry, FeedFilter, FeedScope, InspectorTab};
 use prdemo_app::{theme, SafeInsets, TrackerApp};
-use prdemo_core::{Replay, Team};
+use prdemo_core::{KillEvent, Replay, Team};
 
 const DESKTOP: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1440.0, 900.0));
 const MOBILE: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(390.0, 844.0));
@@ -102,10 +102,15 @@ fn desktop_layout_scrub_feed_jump_and_hotkeys_on_kashan() {
     let dock = app.last_dock_rect.expect("timeline dock rect");
     let canvas = app.last_canvas_rect.expect("canvas rect");
     let scrubber = app.last_scrubber_rect.expect("scrubber rect");
+    let clock = app.last_clock_rect.expect("dedicated clock rect");
 
     assert!(top.height() >= 28.0 && top.bottom() <= canvas.top() + 1.0);
     assert!(dock.top() >= canvas.bottom() - 1.0 && dock.bottom() <= DESKTOP.bottom() + 1.0);
     assert!(canvas.width() > 900.0 && canvas.height() > 700.0);
+    assert!(
+        !scrubber.intersects(clock) && scrubber.right() <= clock.left() + 0.5,
+        "timeline scrubber ({scrubber:?}) must NEVER overlap dedicated clock ({clock:?})"
+    );
 
     // Click middle of scrubber -> jumps near 50% of match ticks
     click_at(&ctx, &mut app, DESKTOP, scrubber.center(), 0.2);
@@ -115,9 +120,10 @@ fn desktop_layout_scrub_feed_jump_and_hotkeys_on_kashan() {
         "expected mid-match tick after scrubber click, got {mid_tick} / {total_ticks}"
     );
 
-    // Switch to FEED tab filtered to Kills, click first feed row -> jumps to first_kill.tick - 1
+    // Switch to FEED tab (ALL scope) filtered to Kills, click first feed row -> jumps to T - 3s & locks sightline
     app.active_tab = InspectorTab::Feed;
     app.feed_filter = FeedFilter::Kills;
+    app.feed_scope = FeedScope::All;
     step_frame(&ctx, &mut app, DESKTOP, 0.5, vec![]);
     step_frame(&ctx, &mut app, DESKTOP, 0.6, vec![]);
 
@@ -125,10 +131,19 @@ fn desktop_layout_scrub_feed_jump_and_hotkeys_on_kashan() {
         .last_first_feed_row_rect
         .expect("first feed row rendered");
     click_at(&ctx, &mut app, DESKTOP, row_rect.center(), 0.7);
+    let expected_tick = first_kill
+        .tick
+        .saturating_sub(app.replay().unwrap().seconds_to_ticks(3.0))
+        .max(1);
     assert_eq!(
         app.current_tick(),
-        first_kill.tick.saturating_sub(1).max(1),
-        "clicking first kill feed item must jump straight to its timestamp"
+        expected_tick,
+        "clicking first kill feed item must jump straight to T - 3s pre-roll"
+    );
+    assert_eq!(
+        app.locked_kill,
+        Some(0),
+        "clicking kill feed item must lock forensic sightline"
     );
     if first_kill.victim_pos.is_some() {
         assert!(
@@ -168,7 +183,8 @@ fn desktop_layout_scrub_feed_jump_and_hotkeys_on_kashan() {
     );
     assert_eq!(app.selected_squad, Some((Team::Opfor, 2)));
 
-    // Follow lock + Escape cancel
+    // Follow lock + Escape unwinds locked_kill then follow
+    app.locked_kill = None;
     app.camera.follow = Some(FollowTarget::Player(1));
     step_frame(
         &ctx,
@@ -184,6 +200,80 @@ fn desktop_layout_scrub_feed_jump_and_hotkeys_on_kashan() {
         }],
     );
     assert!(app.camera.follow.is_none());
+
+    // Tab toggles Match Scoreboard modal; M toggles Tactical Ruler
+    step_frame(
+        &ctx,
+        &mut app,
+        DESKTOP,
+        1.3,
+        vec![Event::Key {
+            key: Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }],
+    );
+    assert!(app.scoreboard_open, "Tab key must open Match Scoreboard");
+    step_frame(&ctx, &mut app, DESKTOP, 1.35, vec![]);
+    step_frame(
+        &ctx,
+        &mut app,
+        DESKTOP,
+        1.4,
+        vec![Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }],
+    );
+    assert!(!app.scoreboard_open, "Escape must close Match Scoreboard");
+
+    step_frame(
+        &ctx,
+        &mut app,
+        DESKTOP,
+        1.5,
+        vec![Event::Key {
+            key: Key::M,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }],
+    );
+    assert!(app.ruler_mode, "M key must toggle Tactical Ruler");
+    app.ruler_mode = false;
+
+    // Desktop Selected-Entity Tactical Card renders cleanly inside canvas for Player, Vehicle & Projectile
+    let state = app.replay().unwrap().state_at_tick(app.current_tick());
+    if let Some(&pid) = state.players.keys().next() {
+        app.selection = Selection::Player(pid);
+        step_frame(&ctx, &mut app, DESKTOP, 1.6, vec![]);
+        let card = app
+            .last_detail_card_rect
+            .expect("desktop player entity card");
+        assert!(card.bottom() <= canvas.bottom() + 1.0 && card.left() >= canvas.left() - 1.0);
+    }
+    if let Some(&vid) = state.vehicles.keys().next() {
+        app.selection = Selection::Vehicle(vid);
+        step_frame(&ctx, &mut app, DESKTOP, 1.7, vec![]);
+        let card = app
+            .last_detail_card_rect
+            .expect("desktop vehicle entity card");
+        assert!(card.bottom() <= canvas.bottom() + 1.0);
+    }
+    if !app.replay().unwrap().events.projectile_tracks.is_empty() {
+        app.selection = Selection::Projectile(0);
+        step_frame(&ctx, &mut app, DESKTOP, 1.8, vec![]);
+        let card = app
+            .last_detail_card_rect
+            .expect("desktop projectile entity card");
+        assert!(card.bottom() <= canvas.bottom() + 1.0);
+    }
 
     // Team color semantic invariant: OPFOR (Team 1) is Red, BLUFOR (Team 2) is Blue
     assert_eq!(theme::team_color(Team::Opfor), theme::OPFOR_RED);
@@ -266,11 +356,16 @@ fn mobile_safe_insets_dock_sheet_popup_and_backdrop_guard_on_korengal() {
     app.mobile_sheet_open = true;
     app.active_tab = InspectorTab::Feed;
     app.feed_filter = FeedFilter::Kills;
+    app.feed_scope = FeedScope::All;
     step_frame(&ctx, &mut app, MOBILE, 1.4, vec![]);
     step_frame(&ctx, &mut app, MOBILE, 1.5, vec![]);
     let row = app.last_first_feed_row_rect.expect("mobile feed row");
     click_at(&ctx, &mut app, MOBILE, row.center(), 1.6);
-    assert_eq!(app.current_tick(), first_kill.tick.saturating_sub(1).max(1));
+    let expected_tick = first_kill
+        .tick
+        .saturating_sub(app.replay().unwrap().seconds_to_ticks(3.0))
+        .max(1);
+    assert_eq!(app.current_tick(), expected_tick);
     assert!(
         !app.mobile_sheet_open,
         "jumping to a FEED event on mobile must close the bottom sheet"
@@ -452,6 +547,12 @@ fn tablet_portrait_768x1024_uses_docked_layout_with_roomy_canvas() {
 
     let canvas = app.last_canvas_rect.expect("tablet canvas");
     let dock = app.last_dock_rect.expect("tablet timeline bar");
+    let scrubber = app.last_scrubber_rect.expect("tablet scrubber");
+    let clock = app.last_clock_rect.expect("tablet clock");
+    assert!(
+        !scrubber.intersects(clock) && scrubber.right() <= clock.left() + 0.5,
+        "tablet timeline scrubber ({scrubber:?}) must not overlap clock ({clock:?})"
+    );
     assert!(
         canvas.width() >= 450.0 && canvas.height() >= 850.0,
         "tablet canvas should stay roomy next to docked inspector: {canvas:?}"
@@ -459,5 +560,106 @@ fn tablet_portrait_768x1024_uses_docked_layout_with_roomy_canvas() {
     assert!(
         dock.bottom() <= screen.bottom() - tablet_insets.bottom + 0.5,
         "tablet timeline bar must clear bottom safe inset"
+    );
+}
+
+#[test]
+fn empty_landing_screen_renders_cleanly_without_clipping_across_viewports() {
+    let cases = [
+        ("desktop_1440x900", DESKTOP, SafeInsets::default()),
+        (
+            "iphone_portrait_390x844",
+            MOBILE,
+            SafeInsets::new(47.0, 0.0, 34.0, 0.0),
+        ),
+        (
+            "landscape_phone_844x390",
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(844.0, 390.0)),
+            SafeInsets::new(0.0, 47.0, 21.0, 47.0),
+        ),
+    ];
+
+    for (name, screen, insets) in cases {
+        let ctx = setup_ctx();
+        let mut app = TrackerApp::headless(LaunchArgs::default()).expect("headless app");
+        app.set_safe_insets(insets);
+
+        // Settle 3 frames so measured lobby card height stabilizes
+        step_frame(&ctx, &mut app, screen, 0.0, vec![]);
+        step_frame(&ctx, &mut app, screen, 0.1, vec![]);
+        step_frame(&ctx, &mut app, screen, 0.2, vec![]);
+
+        // Dead timeline bar must remain hidden when no replay is loaded
+        assert!(
+            app.last_dock_rect.is_none(),
+            "{name}: bottom timeline must be hidden on empty lobby"
+        );
+
+        let top = app.last_top_bar_rect.expect("top bar");
+        let card = app.last_lobby_card_rect.expect("empty lobby briefing card");
+        let cta = app.last_lobby_cta_rect.expect("primary CTA row");
+        let safe_bottom = screen.bottom() - insets.bottom;
+
+        assert!(
+            card.left() >= insets.left - 0.5 && card.right() <= screen.right() - insets.right + 0.5,
+            "{name}: lobby card horizontal bounds ({card:?}) exceeded safe width"
+        );
+        assert!(
+            card.top() >= top.bottom() - 1.0,
+            "{name}: lobby card top ({}) clipped under top bar ({})",
+            card.top(),
+            top.bottom()
+        );
+        assert!(
+            cta.bottom() <= safe_bottom + 0.5,
+            "{name}: primary CTA row bottom ({}) clipped past safe_bottom ({safe_bottom})",
+            cta.bottom()
+        );
+        // On full-height desktop and portrait phone, the entire card fits without needing scroll
+        if screen.height() >= 600.0 {
+            assert!(
+                card.bottom() <= safe_bottom + 0.5,
+                "{name}: full lobby card bottom ({}) clipped past safe_bottom ({safe_bottom})",
+                card.bottom()
+            );
+        }
+    }
+}
+
+#[test]
+fn feed_live_scope_prevents_spoilers_and_formats_suicides_cleanly() {
+    // Self-kill formatting omits `[?]` and tags SUICIDE
+    let suicide = KillEvent {
+        tick: 100,
+        attacker_id: 7,
+        attacker_name: "nico_the_dude".to_owned(),
+        attacker_team: Team::Opfor,
+        attacker_squad: 1,
+        attacker_pos: None,
+        victim_id: 7,
+        victim_name: "nico_the_dude".to_owned(),
+        victim_team: Team::Opfor,
+        victim_pos: None,
+        weapon: "?".to_owned(),
+        distance_m: Some(0),
+        is_teamkill: true,
+    };
+    let (tag, text) = format_kill_feed_entry(&suicide);
+    assert_eq!(tag, "SUICIDE");
+    assert_eq!(text, "nico_the_dude (suicide)");
+    assert!(!text.contains("[?]"));
+
+    // Live scope at tick 1 hides future kills (spoiler-free default!)
+    let ctx = setup_ctx();
+    let mut app = TrackerApp::headless(LaunchArgs::default()).expect("headless app");
+    let replay = load_demo("examples/tracker_2021_06_24_14_37_43_kashan_desert_gpm_cq_128.PRdemo");
+    app.install_replay("kashan_desert".to_owned(), replay, Some(&ctx));
+    assert_eq!(app.feed_scope, FeedScope::Live);
+    app.active_tab = InspectorTab::Feed;
+    app.feed_filter = FeedFilter::Kills;
+    step_frame(&ctx, &mut app, DESKTOP, 0.0, vec![]);
+    assert!(
+        app.last_first_feed_row_rect.is_none(),
+        "LIVE feed at tick 1 must not spoil future kills"
     );
 }

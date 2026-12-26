@@ -27,6 +27,8 @@ pub struct VehicleAssetEntry {
     pub menu_icon: String,
     #[serde(default)]
     pub hud_silhouette: String,
+    #[serde(default)]
+    pub category: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -53,9 +55,12 @@ pub struct AssetCatalog {
 #[derive(Debug, Clone, Copy)]
 pub struct ResolvedVehicleMeta<'a> {
     pub display_name: &'a str,
+    /// Atlas sprite key (`""` if unknown — renders a crisp `[?]` tactical diamond, NEVER a boat!).
+    /// `"empty"` means an intentionally hidden non-combat helper (e.g., deployed rifle bipod).
     pub minimap_icon: &'a str,
     pub menu_icon: Option<&'a str>,
     pub hud_silhouette: Option<&'a str>,
+    pub category: &'a str,
     pub is_known: bool,
 }
 
@@ -92,6 +97,10 @@ impl AssetCatalog {
     }
 
     /// Resolves any vehicle or deployable template name with graceful fallback for unknown future IDs.
+    ///
+    /// Permanently eliminates the legacy `"mini_shp_light"` (boat) fallback: unknown templates
+    /// return `is_known = false` and `minimap_icon = ""` so the UI renders a crisp `[?]` diamond
+    /// and logs the raw template ID in Diagnostics.
     #[must_use]
     pub fn vehicle_meta<'a>(&'a self, template: &'a str) -> ResolvedVehicleMeta<'a> {
         let lower = template.to_ascii_lowercase();
@@ -101,10 +110,12 @@ impl AssetCatalog {
             } else {
                 entry.hud_name.as_str()
             };
-            let minimap_icon = if entry.minimap_icon.is_empty() || entry.minimap_icon == "empty" {
-                "mini_shp_light"
+            let minimap_icon = entry.minimap_icon.as_str();
+            let is_known = !minimap_icon.is_empty();
+            let category = if entry.category.is_empty() {
+                "Vehicle"
             } else {
-                entry.minimap_icon.as_str()
+                entry.category.as_str()
             };
             return ResolvedVehicleMeta {
                 display_name,
@@ -112,25 +123,37 @@ impl AssetCatalog {
                 menu_icon: (!entry.menu_icon.is_empty()).then_some(entry.menu_icon.as_str()),
                 hud_silhouette: (!entry.hud_silhouette.is_empty())
                     .then_some(entry.hud_silhouette.as_str()),
-                is_known: true,
+                category,
+                is_known,
             };
         }
 
         if let Some(fb) = lookup_vehicle_fallback(&lower) {
+            let category = match fb.category {
+                prdemo_core::VehicleCategory::DeployableAtgm => "ATGM",
+                prdemo_core::VehicleCategory::DeployableHmg
+                | prdemo_core::VehicleCategory::DeployableGmg => "Static Weapon",
+                prdemo_core::VehicleCategory::DeployableAa => "AA / SAM",
+                prdemo_core::VehicleCategory::DeployableMortar => "Mortar / Artillery",
+                prdemo_core::VehicleCategory::Uav => "Command / Recon",
+                prdemo_core::VehicleCategory::Bipod => "Bipod",
+            };
             return ResolvedVehicleMeta {
                 display_name: fb.hud_name,
                 minimap_icon: fb.minimap_icon,
                 menu_icon: (!fb.menu_icon.is_empty()).then_some(fb.menu_icon),
                 hud_silhouette: None,
+                category,
                 is_known: true,
             };
         }
 
         ResolvedVehicleMeta {
             display_name: template,
-            minimap_icon: "mini_shp_light",
+            minimap_icon: "",
             menu_icon: None,
             hud_silhouette: None,
+            category: "Unknown",
             is_known: false,
         }
     }
@@ -201,19 +224,36 @@ mod tests {
         assert!(catalog.hud_flag_key("mec").is_some());
         assert!(catalog.hud_flag_key("ru").is_some());
 
-        // All newly mapped v1.9.0.1 deployables resolve cleanly
+        // All newly mapped v1.9.0.1 deployables & AA/SAM emplacements resolve cleanly (NEVER boats!)
         for tpl in [
             "deployable_tow",
             "deployable_milan",
             "deployable_kornet",
+            "deployable_djigit",
+            "deployable_mistral",
+            "deployable_stinger",
+            "deployable_zu232",
+            "deployable_mortar_m252",
+            "deployable_mortar_2b141_podnos",
+            "deployable_spg9",
             "deployable_50cal_tripod_m2",
             "deployable_50cal_tripod_kord",
             "deployable_agl_tripod_us",
+            "gb_aav_stormer",
+            "ru_aav_gopher",
+            "ru_aav_tunguska",
+            "ru_acv_btr60pu",
+            "gb_carrier_illustrious",
+            "sam_sa3",
             "static_uav_1_4km",
             "uav_pred",
         ] {
             let meta = catalog.vehicle_meta(tpl);
             assert!(meta.is_known, "expected {tpl} to be known");
+            assert_ne!(
+                meta.minimap_icon, "mini_shp_light",
+                "non-boat emplacement '{tpl}' must NEVER fall back to boat icon"
+            );
             assert!(
                 catalog.sprite_uv(meta.minimap_icon).is_some(),
                 "expected sprite {} for {tpl}",
@@ -238,10 +278,11 @@ mod tests {
             );
         }
 
-        // Future unknown templates fall back gracefully without panicking
+        // Future unknown templates NEVER fall back to a boat (`mini_shp_light`)
         let unknown = catalog.vehicle_meta("future_v2_hovertank");
         assert!(!unknown.is_known);
         assert_eq!(unknown.display_name, "future_v2_hovertank");
-        assert!(catalog.sprite_uv(unknown.minimap_icon).is_some());
+        assert!(unknown.minimap_icon.is_empty());
+        assert_eq!(unknown.category, "Unknown");
     }
 }

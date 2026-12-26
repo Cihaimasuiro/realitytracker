@@ -121,9 +121,18 @@
   </div>
   <script>
     (function () {
-      // Prevent iOS Safari pinch-to-zoom page hijacking so 2-finger zoom stays on the tactical map canvas.
+      // Prevent iOS Safari pinch-to-zoom page hijacking & desktop right-click menu on tactical map canvas.
       ["gesturestart", "gesturechange", "gestureend"].forEach(function (ev) {
         document.addEventListener(ev, function (e) { e.preventDefault(); }, { passive: false });
+      });
+      var appCanvas = document.getElementById("realitytracker_canvas");
+      if (appCanvas) {
+        appCanvas.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+      }
+      document.addEventListener("keydown", function (e) {
+        if (e.key === "Tab" && (!e.target || (e.target.tagName !== "INPUT" && e.target.tagName !== "TEXTAREA"))) {
+          e.preventDefault();
+        }
       });
 
       function showBootError(msg) {

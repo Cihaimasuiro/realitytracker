@@ -14,12 +14,13 @@ pub mod wire;
 pub use catalog::{
     is_climbing_vehicle, is_deployable_vehicle, is_flying_vehicle, is_uav_vehicle,
     lookup_map_size_km, lookup_vehicle_fallback, meters_to_uv, resolve_kit_icon, uv_to_world,
-    world_to_uv, VehicleCategory, VehicleFallbackMeta, ICON_FALLBACK_MINI_STW_MG,
+    world_bearing_deg, world_distance_2d, world_to_pr_grid, world_to_uv, VehicleCategory,
+    VehicleFallbackMeta, ICON_FALLBACK_MINI_STW_MG, PR_GRID_OFFSET_UV, PR_GRID_STEP_UV,
 };
 pub use diagnostics::{Diagnostic, ParseReport};
 pub use events::{
     Bookmark, ChatEvent, EventIndex, FlagCaptureEvent, FobEvent, KillEvent, KitAllocationEvent,
-    ReviveEvent, VehicleDestroyedEvent,
+    PlayerCombatProfile, ProjectileTrack, ReviveEvent, ScoreboardRow, VehicleDestroyedEvent,
 };
 pub use protocol::{
     ChatChannel, DodPolygon, Opcode, PlayerUpdateFlags, PrVersion, ProjectileType, ServerDetails,
@@ -32,7 +33,7 @@ pub use state::{
     HEALTH_ERROR, HEALTH_WRECK,
 };
 pub use timeline::{
-    format_hms, parse_hms_seconds, Replay, ReplayPlayer, DEFAULT_KEYFRAME_INTERVAL,
-    TICK_TIME_QUANTUM,
+    format_hms, format_hms_padded, parse_hms_seconds, Replay, ReplayPlayer,
+    DEFAULT_KEYFRAME_INTERVAL, TICK_TIME_QUANTUM,
 };
 pub use wire::{CompressionKind, ParseError};

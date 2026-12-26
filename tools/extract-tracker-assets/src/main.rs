@@ -36,6 +36,8 @@ struct VehicleAssetEntry {
     menu_icon: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     hud_silhouette: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    category: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -166,12 +168,26 @@ fn read_zip_entry(zip: &mut ZipArchive<File>, name: &str) -> Result<Vec<u8>, Str
     Ok(buf)
 }
 
-/// Scans `.tweak` files in `objects_vehicles_server.zip` & `objects_weapons_server.zip`
-/// to extract `vehicleIcon` wide silhouette names (80x35) and any missing HUD names.
-fn scan_pr_vehicle_silhouettes(mod_dir: &Path) -> HashMap<String, (String, String, String)> {
-    let mut out: HashMap<String, (String, String, String)> = HashMap::new();
+#[derive(Debug, Default, Clone)]
+struct RawPcoInfo {
+    hud_name: String,
+    minimap_icon: String,
+    vehicle_icon: String,
+    parent: Option<String>,
+    children: Vec<String>,
+}
+
+/// Crawls EVERY `PlayerControlObject` `.tweak` & `.con` across all 4 PR:BF2 object archives
+/// (`objects_vehicles_server.zip`, `objects_statics_server.zip`, `objects_weapons_server.zip`,
+/// `objects_common_server.zip`), resolving child `addTemplate` and parent inheritance chains so
+/// static AA/SAM emplacements, deployables, mortars, ship turrets, and sub-seats resolve their
+/// true minimap icon and display name instead of falling through.
+fn scan_all_pr_pcos(mod_dir: &Path) -> HashMap<String, (String, String, String)> {
+    let mut raw: HashMap<String, RawPcoInfo> = HashMap::new();
+
     for zname in [
         "objects_vehicles_server.zip",
+        "objects_statics_server.zip",
         "objects_weapons_server.zip",
         "objects_common_server.zip",
     ] {
@@ -188,11 +204,7 @@ fn scan_pr_vehicle_silhouettes(mod_dir: &Path) -> HashMap<String, (String, Strin
             })
             .filter(|n| {
                 let nl = n.to_ascii_lowercase();
-                nl.ends_with(".tweak")
-                    && (zname == "objects_vehicles_server.zip"
-                        || nl.contains("deployable")
-                        || nl.contains("stationary")
-                        || nl.contains("uav"))
+                nl.ends_with(".tweak") || nl.ends_with(".con")
             })
             .collect();
 
@@ -201,14 +213,12 @@ fn scan_pr_vehicle_silhouettes(mod_dir: &Path) -> HashMap<String, (String, Strin
                 continue;
             };
             let text = String::from_utf8_lossy(&bytes);
-            let mut root: Option<String> = None;
-            let mut in_root = false;
-            let mut hud = String::new();
-            let mut mini = String::new();
-            let mut silhouette = String::new();
+            let mut file_root: Option<String> = None;
+            let mut cur_pco: Option<String> = None;
+
             for line in text.lines() {
                 let ls = line.trim();
-                if ls.is_empty() || ls.starts_with("rem ") {
+                if ls.is_empty() || ls.starts_with("rem ") || ls.starts_with("REM ") {
                     continue;
                 }
                 let low = ls.to_ascii_lowercase();
@@ -217,41 +227,304 @@ fn scan_pr_vehicle_silhouettes(mod_dir: &Path) -> HashMap<String, (String, Strin
                 {
                     if let Some(tpl) = ls.split_whitespace().nth(2) {
                         let tpl_l = tpl.to_ascii_lowercase();
-                        if root.is_none() {
-                            root = Some(tpl_l);
-                            in_root = true;
-                        } else {
-                            in_root = root.as_deref() == Some(tpl_l.as_str());
+                        if file_root.is_none() {
+                            file_root = Some(tpl_l.clone());
                         }
+                        let entry = raw.entry(tpl_l.clone()).or_default();
+                        if entry.parent.is_none() && file_root.as_deref() != Some(tpl_l.as_str()) {
+                            entry.parent = file_root.clone();
+                        }
+                        cur_pco = Some(tpl_l);
                     }
                 } else if low.starts_with("objecttemplate.create ")
                     || low.starts_with("objecttemplate.activesafe ")
                 {
-                    in_root = false;
-                } else if in_root {
+                    cur_pco = None;
+                } else if let Some(ref tpl) = cur_pco {
+                    let entry = raw.entry(tpl.clone()).or_default();
                     if low.starts_with("objecttemplate.vehiclehud.hudname ") {
                         if let Some(v) = ls.split_once(' ').map(|x| x.1.trim().trim_matches('"')) {
-                            if !v.is_empty() {
-                                hud = v.to_owned();
+                            if !v.is_empty()
+                                && !v.eq_ignore_ascii_case("killed")
+                                && !v.starts_with("KILLMESSAGE_")
+                            {
+                                entry.hud_name = v.to_owned();
                             }
                         }
                     } else if low.starts_with("objecttemplate.vehiclehud.minimapicon ") {
                         if let Some(v) = ls.split_once(' ').map(|x| x.1.trim().trim_matches('"')) {
-                            mini = stem_lower(v);
+                            let stem = stem_lower(v);
+                            if !stem.is_empty() && stem != "empty" {
+                                entry.minimap_icon = stem;
+                            }
                         }
                     } else if low.starts_with("objecttemplate.vehiclehud.vehicleicon ") {
                         if let Some(v) = ls.split_once(' ').map(|x| x.1.trim().trim_matches('"')) {
-                            silhouette = stem_lower(v);
+                            let stem = stem_lower(v);
+                            if !stem.is_empty() && stem != "empty" {
+                                entry.vehicle_icon = stem;
+                            }
+                        }
+                    } else if low.starts_with("objecttemplate.addtemplate ") {
+                        if let Some(child) = ls.split_whitespace().nth(1) {
+                            let c_l = child.to_ascii_lowercase();
+                            if c_l != *tpl && !entry.children.contains(&c_l) {
+                                entry.children.push(c_l);
+                            }
                         }
                     }
                 }
             }
-            if let Some(r) = root {
-                out.entry(r).or_insert((hud, mini, silhouette));
+        }
+    }
+
+    // Resolve inherited minimapIcon / hudName / vehicleIcon from child `addTemplate` PCOs
+    // (e.g., `deployable_djigit` -> `igla_djigit` -> `mini_stw_aa_light`) or parent PCOs
+    // (for sub-seats/gunners/turrets).
+    fn resolve_field(
+        key: &str,
+        raw: &HashMap<String, RawPcoInfo>,
+        pick: fn(&RawPcoInfo) -> &str,
+        depth: usize,
+    ) -> String {
+        if depth > 4 {
+            return String::new();
+        }
+        let Some(info) = raw.get(key) else {
+            return String::new();
+        };
+        let direct = pick(info);
+        if !direct.is_empty() {
+            return direct.to_owned();
+        }
+        for child in &info.children {
+            let v = resolve_field(child, raw, pick, depth + 1);
+            if !v.is_empty() {
+                return v;
             }
+        }
+        if let Some(ref parent) = info.parent {
+            let v = resolve_field(parent, raw, pick, depth + 1);
+            if !v.is_empty() {
+                return v;
+            }
+        }
+        String::new()
+    }
+
+    let mut out: HashMap<String, (String, String, String)> = HashMap::with_capacity(raw.len());
+    for key in raw.keys() {
+        // Skip editor dummies & HUD marker objects
+        if key.ends_with("_dummy") || key.starts_with("marker_") {
+            continue;
+        }
+        let hud = resolve_field(key, &raw, |i| i.hud_name.as_str(), 0);
+        let mini = resolve_field(key, &raw, |i| i.minimap_icon.as_str(), 0);
+        let sil = resolve_field(key, &raw, |i| i.vehicle_icon.as_str(), 0);
+        if !hud.is_empty() || !mini.is_empty() || !sil.is_empty() || is_known_special_pco(key) {
+            out.insert(key.clone(), (hud, mini, sil));
         }
     }
     out
+}
+
+fn is_known_special_pco(tpl: &str) -> bool {
+    tpl.starts_with("deployable_")
+        || tpl.contains("_acv_")
+        || tpl.contains("_carrier_")
+        || tpl.contains("_lpd_atc")
+        || tpl.starts_with("obj_staticvehicle_")
+        || tpl.starts_with("mobileradar")
+        || tpl.starts_with("mortar_team")
+        || tpl.starts_with("tripod_hmg")
+        || tpl.starts_with("hmg_m1910")
+        || tpl.ends_with("_bipod")
+        || tpl == "usaa_m45quad"
+        || tpl == "mg_vehicle"
+}
+
+/// Deterministic semantic icon resolver for PR:BF2 templates whose `.tweak` sets `empty.tga`
+/// (e.g., deployable AA/mortars/ATGMs/HMGs, commander ACVs, carriers, static emplacements).
+/// NEVER falls back to a boat (`mini_shp_light`).
+fn resolve_semantic_minimap_icon(
+    tpl: &str,
+    menu_icon: &str,
+    tweak_mini: &str,
+    baseline_mini: &str,
+    sprites: &BTreeMap<String, RgbaImage>,
+) -> (String, Option<&'static str>) {
+    // 1. Bipods remain explicitly hidden (`"empty"`) so deployed rifles do not clutter the map.
+    if tpl.ends_with("_bipod") {
+        return ("empty".to_owned(), None);
+    }
+
+    // 1b. Aircraft carriers & amphibious assault ships use the dedicated 64x64 carrier sprite
+    //     rather than inheriting a child AA turret's minimap icon.
+    if tpl.contains("_carrier_") || tpl.contains("_lpd_atc") || tpl == "fixed_carrier" {
+        return ("mini_shp_ssac".to_owned(), None);
+    }
+
+    // 2. Direct `.tweak` resolved icon (including inherited child/parent PCO icon).
+    if !tweak_mini.is_empty() && tweak_mini != "empty" && sprites.contains_key(tweak_mini) {
+        // Fix legacy bug where non-boat vehicles had mini_shp_light in old data.json,
+        // while trusting authentic `.tweak` icons directly.
+        return (tweak_mini.to_owned(), None);
+    }
+
+    // 3. Explicit PR:BF2 v1.9.0.1 deployable / static / command / carrier rules.
+    if tpl.starts_with("deployable_djigit")
+        || tpl.starts_with("deployable_mistral")
+        || tpl.starts_with("deployable_stinger")
+    {
+        return ("mini_stw_aa_light".to_owned(), None);
+    }
+    if tpl.starts_with("deployable_zu232") || tpl == "usaa_m45quad" {
+        return ("mini_stw_aa_medium".to_owned(), Some("M45 Quadmount AA"));
+    }
+    if tpl.starts_with("deployable_mortar_") || tpl.starts_with("mortar_team") {
+        return ("mini_stw_mortar".to_owned(), Some("Mortar Emplacement"));
+    }
+    if tpl.starts_with("deployable_spg9")
+        || tpl.starts_with("deployable_tow")
+        || tpl.starts_with("deployable_milan")
+        || tpl.starts_with("deployable_kornet")
+        || tpl.starts_with("deployable_hj8")
+        || tpl.starts_with("deployable_spike")
+    {
+        return ("mini_stw_atgm".to_owned(), None);
+    }
+    if tpl.starts_with("deployable_50cal_tripod")
+        || tpl.starts_with("deployable_m1910")
+        || tpl.starts_with("deployable_agl_tripod")
+        || tpl.starts_with("hmg_m1910")
+        || tpl.starts_with("tripod_hmg")
+        || tpl == "mg_vehicle"
+    {
+        return ("mini_stw_tripodmg".to_owned(), None);
+    }
+    if tpl.contains("_carrier_") || tpl.contains("_lpd_atc") || tpl == "fixed_carrier" {
+        return ("mini_shp_ssac".to_owned(), None);
+    }
+    if tpl.contains("_acv_") || tpl.starts_with("mobileradar") {
+        let key = if sprites.contains_key("icon_radar") {
+            "icon_radar"
+        } else {
+            "icon_uav"
+        };
+        return (key.to_owned(), Some("Command Post (ACV)"));
+    }
+    if (tpl.starts_with("deployable_bunker")
+        || tpl.starts_with("deployable_commandpost")
+        || tpl.starts_with("deployable_firebase")
+        || tpl.starts_with("deployable_pillbox")
+        || tpl.starts_with("deployable_foxhole"))
+        && sprites.contains_key("bunker_mini_white")
+    {
+        return (
+            "bunker_mini_white".to_owned(),
+            Some("Bunker / Fortification"),
+        );
+    }
+    if tpl == "obj_staticvehicle_type95" {
+        return ("mini_aav_medium".to_owned(), Some("Type 95 AA (Static)"));
+    }
+    if tpl == "obj_staticvehicle_wz551" {
+        return ("mini_apc_medium".to_owned(), Some("WZ-551 (Static)"));
+    }
+
+    // 4. Derive from `menu_icon` (`menuicon_foo` -> `mini_foo`) when valid in atlas.
+    if let Some(stem) = menu_icon.strip_prefix("menuicon_") {
+        let candidate = format!("mini_{stem}");
+        if sprites.contains_key(&candidate) {
+            return (candidate, None);
+        }
+    }
+
+    // 5. Existing non-empty baseline icon — EXCEPT strip false `mini_shp_light` boat fallbacks
+    //    on non-naval templates!
+    let looks_naval = tpl.contains("boat")
+        || tpl.contains("rib")
+        || tpl.contains("_shp_")
+        || tpl.starts_with("shp_")
+        || tpl.contains("sampan")
+        || tpl.contains("lcvp")
+        || tpl.contains("zodiac");
+    if !baseline_mini.is_empty()
+        && baseline_mini != "empty"
+        && (baseline_mini != "mini_shp_light" || looks_naval)
+        && sprites.contains_key(baseline_mini)
+    {
+        return (baseline_mini.to_owned(), None);
+    }
+
+    (String::new(), None)
+}
+
+fn infer_vehicle_category(tpl: &str, mini: &str) -> &'static str {
+    if mini.starts_with("mini_stw_aa")
+        || mini.starts_with("mini_aav_")
+        || mini == "mini_jep_aa"
+        || mini == "mini_trk_aa"
+    {
+        return "AA / SAM";
+    }
+    if mini.starts_with("mini_stw_atgm")
+        || mini == "mini_jep_atgm"
+        || mini == "mini_rec_atgm"
+        || mini.starts_with("mini_atm_")
+    {
+        return "ATGM";
+    }
+    if mini.starts_with("mini_stw_mortar")
+        || mini.starts_with("mini_stw_artillery")
+        || mini == "mini_trk_bm13"
+    {
+        return "Mortar / Artillery";
+    }
+    if mini.starts_with("mini_stw_") {
+        return "Static Weapon";
+    }
+    if mini.starts_with("mini_jet_") || mini == "mini_c47" {
+        return "Fixed-Wing Aircraft";
+    }
+    if mini.starts_with("mini_ahe_") {
+        return "Attack Helicopter";
+    }
+    if mini.starts_with("mini_the_") {
+        return "Transport Helicopter";
+    }
+    if mini.starts_with("mini_tnk_") || mini.starts_with("mini_tank_") {
+        return "Armor / MBT";
+    }
+    if mini.starts_with("mini_ifv_") {
+        return "IFV";
+    }
+    if mini.starts_with("mini_apc_") {
+        return "APC";
+    }
+    if mini.starts_with("mini_rec_") {
+        return "Recon";
+    }
+    if mini.starts_with("mini_trk_") || mini.contains("logi") || mini.starts_with("mini_log_") {
+        return "Logistics / Truck";
+    }
+    if mini.starts_with("mini_jep_")
+        || mini.starts_with("mini_tec_")
+        || mini.starts_with("mini_civ_")
+        || mini.starts_with("mini_box_")
+    {
+        return "Light Vehicle";
+    }
+    if mini.starts_with("mini_shp_") || mini == "mini_rib" {
+        return "Naval / Boat";
+    }
+    if mini == "icon_uav" || mini == "icon_radar" || tpl.contains("_acv_") || tpl.contains("uav") {
+        return "Command / Recon";
+    }
+    if mini.contains("bunker") || mini.contains("firebase") {
+        return "Fortification";
+    }
+    "Vehicle"
 }
 
 fn stem_lower(path_str: &str) -> String {
@@ -441,12 +714,20 @@ fn build_atlas_and_manifest(
             continue;
         }
 
-        // e) Crisp FOB / Rally icons
-        if low.ends_with("hud/texture/ingame/minimap/objectives/icon_buildfob.tga") {
+        // e) Crisp FOB / Rally / Radar / Artillery / Mortar / UAV icons
+        if low.ends_with("hud/texture/ingame/minimap/objectives/icon_buildfob.tga")
+            || low.ends_with("hud/texture/ingame/minimap/icons/icon_radar.tga")
+            || low.ends_with("hud/texture/ingame/minimap/icons/icon_mortar.tga")
+            || low.ends_with("hud/texture/ingame/minimap/icons/icon_artillery.tga")
+            || low.ends_with("hud/texture/ingame/minimap/icons/icon_uav.tga")
+        {
+            let key = stem_lower(&low);
             if let Ok(bytes) = read_zip_entry(&mut menu_zip, entry) {
                 if let Ok(img) = decode_any(&low, &bytes) {
-                    sprites.insert("icon_buildfob".to_owned(), img);
-                    markers_added += 1;
+                    if img.width <= 64 && img.height <= 64 {
+                        sprites.insert(key, img);
+                        markers_added += 1;
+                    }
                 }
             }
         }
@@ -459,66 +740,105 @@ fn build_atlas_and_manifest(
         }
     }
 
-    // 3. Build unified vehicles catalog: baseline + PR `.tweak` silhouettes/discoveries + curated v1.9.0.1 deployables
-    let pr_tweak_info = scan_pr_vehicle_silhouettes(mod_dir);
+    // 3. Build unified vehicles catalog: full PR `.tweak`/`.con` PCO scan + baseline + curated v1.9.0.1 fallbacks
+    let pr_tweak_info = scan_all_pr_pcos(mod_dir);
     let mut vehicles: BTreeMap<String, VehicleAssetEntry> = BTreeMap::new();
     for (tpl, v) in baseline_vehicles {
         let key = tpl.to_ascii_lowercase();
-        let mini = if v.minimap_icon.is_empty() {
-            "mini_shp_light".to_owned()
-        } else {
-            v.minimap_icon.to_ascii_lowercase()
-        };
+        let menu_lower = v.menu_icon.to_ascii_lowercase();
+        let (tweak_hud, tweak_mini, tweak_sil) = pr_tweak_info
+            .get(&key)
+            .map(|(h, m, s)| (h.as_str(), m.as_str(), s.as_str()))
+            .unwrap_or(("", "", ""));
+
+        let (mini, fallback_hud) = resolve_semantic_minimap_icon(
+            &key,
+            &menu_lower,
+            tweak_mini,
+            &v.minimap_icon.to_ascii_lowercase(),
+            &sprites,
+        );
+        // Drop bogus empty/unresolved baseline rows rather than assigning a boat!
+        if mini.is_empty() {
+            continue;
+        }
         let mut sil = v.hud_silhouette;
-        if let Some((_, _, s)) = pr_tweak_info.get(&key) {
-            let sil_key = format!("sil_{s}");
+        if !tweak_sil.is_empty() {
+            let sil_key = format!("sil_{tweak_sil}");
             if sprites.contains_key(&sil_key) {
                 sil = sil_key;
             }
         }
+        let hud_name = if !tweak_hud.is_empty() {
+            tweak_hud.to_owned()
+        } else if !v.hud_name.is_empty()
+            && !v.hud_name.eq_ignore_ascii_case("killed")
+            && !v.hud_name.starts_with("KILLMESSAGE_")
+        {
+            v.hud_name
+        } else if let Some(fb) = fallback_hud {
+            fb.to_owned()
+        } else {
+            key.clone()
+        };
+        let category = infer_vehicle_category(&key, &mini).to_owned();
         vehicles.insert(
             key,
             VehicleAssetEntry {
-                hud_name: v.hud_name,
+                hud_name,
                 minimap_icon: mini,
-                menu_icon: v.menu_icon.to_ascii_lowercase(),
+                menu_icon: menu_lower,
                 hud_silhouette: sil,
+                category,
             },
         );
     }
-    // Add any newly discovered PR `.tweak` vehicles not already in baseline
-    for (tpl, (hud, mini, s)) in &pr_tweak_info {
-        if !vehicles.contains_key(tpl) && !mini.is_empty() && sprites.contains_key(mini) {
-            let sil_key = format!("sil_{s}");
-            vehicles.insert(
-                tpl.clone(),
-                VehicleAssetEntry {
-                    hud_name: if hud.is_empty() {
-                        tpl.clone()
-                    } else {
-                        hud.clone()
-                    },
-                    minimap_icon: mini.clone(),
-                    menu_icon: String::new(),
-                    hud_silhouette: if sprites.contains_key(&sil_key) {
-                        sil_key
-                    } else {
-                        String::new()
-                    },
-                },
-            );
+    // Add EVERY newly discovered PR `.tweak`/`.con` PCO (vehicles, static AA/SAM, mortars, ship turrets, sub-seats)
+    for (tpl, (hud, tweak_mini, s)) in &pr_tweak_info {
+        if vehicles.contains_key(tpl) {
+            continue;
         }
+        let (mini, fallback_hud) = resolve_semantic_minimap_icon(tpl, "", tweak_mini, "", &sprites);
+        if mini.is_empty() {
+            continue;
+        }
+        let sil_key = format!("sil_{s}");
+        let hud_name = if !hud.is_empty() {
+            hud.clone()
+        } else if let Some(fb) = fallback_hud {
+            fb.to_owned()
+        } else {
+            tpl.clone()
+        };
+        let category = infer_vehicle_category(tpl, &mini).to_owned();
+        vehicles.insert(
+            tpl.clone(),
+            VehicleAssetEntry {
+                hud_name,
+                minimap_icon: mini,
+                menu_icon: String::new(),
+                hud_silhouette: if sprites.contains_key(&sil_key) {
+                    sil_key
+                } else {
+                    String::new()
+                },
+                category,
+            },
+        );
     }
 
-    // Merge curated PR v1.9.0.1 missing combat deployables & restored legacy aliases (`static_uav_*`, etc.)
+    // Merge curated PR v1.9.0.1 combat deployables & restored legacy aliases (`static_uav_*`, etc.)
     for fb in VEHICLE_FALLBACKS {
+        let mini = fb.minimap_icon.to_owned();
+        let category = infer_vehicle_category(fb.template, &mini).to_owned();
         vehicles.insert(
             fb.template.to_owned(),
             VehicleAssetEntry {
                 hud_name: fb.hud_name.to_owned(),
-                minimap_icon: fb.minimap_icon.to_owned(),
+                minimap_icon: mini,
                 menu_icon: fb.menu_icon.to_owned(),
                 hud_silhouette: String::new(),
+                category,
             },
         );
     }

@@ -1,4 +1,4 @@
-const SHELL_CACHE = "realitytracker-shell-v2";
+const SHELL_CACHE = "realitytracker-shell-v2-1";
 const DATA_CACHE = "realitytracker-data-v2";
 const SHELL_ASSETS = [
   "./",

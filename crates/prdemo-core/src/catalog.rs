@@ -404,6 +404,16 @@ pub fn is_deployable_vehicle(template: &str) -> bool {
     template.to_ascii_lowercase().starts_with("deployable_")
 }
 
+/// Exact PR:BF2 minimap unlabelled west/north margin in normalized UV (`50 / 2048`).
+pub const PR_GRID_OFFSET_UV: f32 = 50.0 / 2048.0;
+/// Exact PR:BF2 minimap major grid square size in normalized UV (`150 / 2048`).
+pub const PR_GRID_STEP_UV: f32 = 150.0 / 2048.0;
+
+const PR_GRID_COLS: [char; 13] = [
+    'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M',
+];
+const PR_KEYPAD_TABLE: [[u8; 3]; 3] = [[7, 8, 9], [4, 5, 6], [1, 2, 3]];
+
 /// Converts BF2/PR world coordinates `(x, z)` in meters to normalized North-up map UV `(u, v) ∈ [0, 1]`.
 ///
 /// `+X` is East (`u` increases right), `+Z` is North (`v` decreases upward).
@@ -431,4 +441,58 @@ pub fn meters_to_uv(meters: f32, map_size_km: f32) -> f32 {
         return 0.0;
     }
     meters / extent
+}
+
+/// Formats BF2/PR world `(x, z)` meters into an exact PR grid + phone-pad keypad reference
+/// (e.g. `"K11-kp5"`), matching PR:BF2's verified `50/2048` offset and `150/2048` major square grid.
+///
+/// Returns `None` if `(x, z)` lies outside the labelled `A1..M13` grid margin.
+#[must_use]
+pub fn world_to_pr_grid(x: f32, z: f32, map_size_km: f32) -> Option<String> {
+    if !(x.is_finite() && z.is_finite() && map_size_km.is_finite() && map_size_km > 0.0) {
+        return None;
+    }
+    let (u, v) = world_to_uv(x, z, map_size_km);
+    let gx = (u - PR_GRID_OFFSET_UV) / PR_GRID_STEP_UV;
+    let gy = (v - PR_GRID_OFFSET_UV) / PR_GRID_STEP_UV;
+    if !(0.0..=13.0).contains(&gx) || !(0.0..=13.0).contains(&gy) {
+        return None;
+    }
+    let col_idx = (gx.floor() as usize).min(12);
+    let row_idx = (gy.floor() as usize).min(12);
+    let in_x = (gx - col_idx as f32).clamp(0.0, 1.0);
+    let in_y = (gy - row_idx as f32).clamp(0.0, 1.0);
+    let kx = if in_x < 1.0 / 3.0 {
+        0
+    } else if in_x < 2.0 / 3.0 {
+        1
+    } else {
+        2
+    };
+    let ky = if in_y < 1.0 / 3.0 {
+        0
+    } else if in_y < 2.0 / 3.0 {
+        1
+    } else {
+        2
+    };
+    let col = PR_GRID_COLS[col_idx];
+    let row = row_idx + 1;
+    let kp = PR_KEYPAD_TABLE[ky][kx];
+    Some(format!("{col}{row}-kp{kp}"))
+}
+
+/// Horizontal 2D Euclidean distance in meters between two world `(x, z)` points.
+#[must_use]
+pub fn world_distance_2d(x1: f32, z1: f32, x2: f32, z2: f32) -> f32 {
+    (x2 - x1).hypot(z2 - z1)
+}
+
+/// Compass bearing in degrees `[0, 360)` from `(x1, z1)` to `(x2, z2)` (`0°` = North/+Z, `90°` = East/+X).
+#[must_use]
+pub fn world_bearing_deg(x1: f32, z1: f32, x2: f32, z2: f32) -> f32 {
+    let dx = x2 - x1;
+    let dz = z2 - z1;
+    let deg = dx.atan2(dz).to_degrees();
+    (deg + 360.0) % 360.0
 }

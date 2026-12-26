@@ -12,28 +12,34 @@ use prdemo_core::Replay;
 #[derive(Debug, Clone, Copy)]
 pub struct ExampleDemo {
     pub label: &'static str,
+    pub short_label: &'static str,
     pub rel_path: &'static str,
 }
 
 pub const EXAMPLES: &[ExampleDemo] = &[
     ExampleDemo {
         label: "Kashan Desert · AAS 128 (2021, v1.6.6.1)",
+        short_label: "KASHAN DESERT · AAS 128",
         rel_path: "examples/tracker_2021_06_24_14_37_43_kashan_desert_gpm_cq_128.PRdemo",
     },
     ExampleDemo {
         label: "Korengal · Insurgency 64 (109 min)",
+        short_label: "KORENGAL · INS 64",
         rel_path: "examples/tracker_2018_04_06_00_24_26_korengal_gpm_insurgency_64.PRdemo",
     },
     ExampleDemo {
         label: "Black Gold · AAS 64 (52 min)",
+        short_label: "BLACK GOLD · AAS 64",
         rel_path: "examples/tracker_2018_04_05_20_49_09_black_gold_gpm_cq_64.PRdemo",
     },
     ExampleDemo {
         label: "Burning Sands · AAS 64 (106 min)",
+        short_label: "BURNING SANDS · AAS 64",
         rel_path: "examples/nov20.PRdemo",
     },
     ExampleDemo {
         label: "Xiangshan · AAS 64 (59 min)",
+        short_label: "XIANGSHAN · AAS 64",
         rel_path: "examples/august18.PRdemo",
     },
 ];

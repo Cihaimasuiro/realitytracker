@@ -1,12 +1,12 @@
-//! Top HUD strip (Desktop full tactical bar / Mobile compact ticket+clock pill)
+//! Top HUD strip (Desktop centered BF5/BF6 scoreboard / Mobile compact elapsed ticket+clock pill)
 //! plus 100% opaque `#080B0E` URL/Examples popups clamped strictly inside SafeInsets.
 
 use eframe::egui::{
     pos2, vec2, Align, Area, CornerRadius, Frame, Id, Image, Layout, Margin, Order, Rect, RichText,
-    ScrollArea, Sense, Stroke, TextEdit, TextureId, Ui,
+    ScrollArea, Sense, Stroke, TextEdit, TextureId, Ui, UiBuilder,
 };
 use prdemo_assets::AssetCatalog;
-use prdemo_core::{Replay, WorldState};
+use prdemo_core::{format_hms_padded, Replay, WorldState};
 
 use crate::fetch::EXAMPLES;
 use crate::safe_insets::SafeInsets;
@@ -26,8 +26,10 @@ pub struct TopHudActions {
     pub load_source: Option<String>,
     pub copy_share_link: bool,
     pub toggle_inspector: bool,
+    pub toggle_scoreboard: bool,
     pub top_bar_rect: Option<Rect>,
     pub popup_rect: Option<Rect>,
+    pub scoreboard_strip_rect: Option<Rect>,
 }
 
 pub struct TopHudInput<'a> {
@@ -38,6 +40,7 @@ pub struct TopHudInput<'a> {
     pub catalog: &'a AssetCatalog,
     pub atlas_tex: Option<TextureId>,
     pub inspector_open: bool,
+    pub scoreboard_open: bool,
     pub is_mobile: bool,
     pub safe_insets: SafeInsets,
     pub screen_rect: Rect,
@@ -81,104 +84,164 @@ pub fn draw_top_hud(ui: &mut Ui, input: &mut TopHudInput<'_>) -> TopHudActions {
 }
 
 fn draw_desktop_bar(ui: &mut Ui, input: &mut TopHudInput<'_>, actions: &mut TopHudActions) {
-    ui.horizontal(|ui| {
-        ui.set_min_height(28.0);
+    let bar_h = 28.0;
+    let full_rect = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), bar_h));
+    ui.allocate_rect(full_rect, Sense::hover());
 
-        // Left: Match title (MAP · LAYER · MODE)
-        if let Some(replay) = input.replay {
-            let map_label = replay
-                .details
-                .map_name
-                .replace('_', " ")
-                .to_ascii_uppercase();
-            let mode_short = short_gamemode(&replay.details.gamemode);
-            ui.label(
-                RichText::new(format!(
-                    "{map_label}  ·  {}  ·  {mode_short}",
-                    replay.details.layer
-                ))
-                .family(theme::semibold_family())
-                .size(12.5)
-                .color(theme::TEXT),
-            );
-        } else {
-            ui.label(
-                RichText::new("REALITY TRACKER")
+    // 1. Left: Match title (MAP · LAYER · MODE) or Brand Title
+    let mut left_end_x = full_rect.left();
+    ui.scope_builder(
+        UiBuilder::new()
+            .max_rect(full_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+        |ui| {
+            if let Some(replay) = input.replay {
+                let map_label = replay
+                    .details
+                    .map_name
+                    .replace('_', " ")
+                    .to_ascii_uppercase();
+                let mode_short = short_gamemode(&replay.details.gamemode);
+                let r = ui.label(
+                    RichText::new(format!(
+                        "{map_label}  ·  {}  ·  {mode_short}",
+                        replay.details.layer
+                    ))
                     .family(theme::semibold_family())
-                    .size(13.0)
+                    .size(12.5)
                     .color(theme::TEXT),
-            );
-        }
+                );
+                left_end_x = r.rect.right();
+            } else {
+                let r = ui.label(
+                    RichText::new("REALITY TRACKER")
+                        .family(theme::semibold_family())
+                        .size(13.0)
+                        .color(theme::TEXT),
+                );
+                left_end_x = r.rect.right();
+            }
 
-        if let Some(msg) = input.loading_label {
-            ui.separator();
-            ui.label(
-                RichText::new(msg)
-                    .monospace()
-                    .size(11.0)
-                    .color(theme::WARN_AMBER),
-            );
-        }
+            if let Some(msg) = input.loading_label {
+                ui.separator();
+                let r = ui.label(
+                    RichText::new(msg)
+                        .monospace()
+                        .size(11.0)
+                        .color(theme::WARN_AMBER),
+                );
+                left_end_x = r.rect.right();
+            }
+        },
+    );
 
-        // Right controls
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+    // 2. Right controls (hide dead replay buttons when no replay is loaded)
+    let mut right_start_x = full_rect.right();
+    ui.scope_builder(
+        UiBuilder::new()
+            .max_rect(full_rect)
+            .layout(Layout::right_to_left(Align::Center)),
+        |ui| {
             let btn_sz = vec2(0.0, 24.0);
-            if ui
-                .add(theme::tile(input.inspector_open, "PANEL", btn_sz))
-                .clicked()
-            {
-                actions.toggle_inspector = true;
+            if input.replay.is_some() {
+                let r = ui.add(theme::tile(input.inspector_open, "PANEL", btn_sz));
+                right_start_x = right_start_x.min(r.rect.left());
+                if r.clicked() {
+                    actions.toggle_inspector = true;
+                }
+
+                let r = ui.add(theme::action("LINK", btn_sz));
+                right_start_x = right_start_x.min(r.rect.left());
+                if r.clicked() {
+                    actions.copy_share_link = true;
+                }
+
+                let r = ui
+                    .add(theme::tile(input.scoreboard_open, "SCORES", btn_sz))
+                    .on_hover_text("Match Scoreboard [Tab]");
+                right_start_x = right_start_x.min(r.rect.left());
+                if r.clicked() {
+                    actions.toggle_scoreboard = true;
+                }
             }
-            if input.replay.is_some() && ui.add(theme::action("LINK", btn_sz)).clicked() {
-                actions.copy_share_link = true;
-            }
-            if ui
-                .add(theme::tile(
-                    *input.active_popup == TopPopup::Examples,
-                    "EXAMPLES",
-                    btn_sz,
-                ))
-                .clicked()
-            {
+
+            let r = ui.add(theme::tile(
+                *input.active_popup == TopPopup::Examples,
+                "EXAMPLES",
+                btn_sz,
+            ));
+            right_start_x = right_start_x.min(r.rect.left());
+            if r.clicked() {
                 *input.active_popup = if *input.active_popup == TopPopup::Examples {
                     TopPopup::None
                 } else {
                     TopPopup::Examples
                 };
             }
-            if ui
-                .add(theme::tile(
-                    *input.active_popup == TopPopup::UrlInput,
-                    "URL",
-                    btn_sz,
-                ))
-                .clicked()
-            {
+
+            let r = ui.add(theme::tile(
+                *input.active_popup == TopPopup::UrlInput,
+                "URL",
+                btn_sz,
+            ));
+            right_start_x = right_start_x.min(r.rect.left());
+            if r.clicked() {
                 *input.active_popup = if *input.active_popup == TopPopup::UrlInput {
                     TopPopup::None
                 } else {
                     TopPopup::UrlInput
                 };
             }
-            if ui.add(theme::action("OPEN", btn_sz)).clicked() {
+
+            let r = ui.add(theme::action("OPEN", btn_sz));
+            right_start_x = right_start_x.min(r.rect.left());
+            if r.clicked() {
                 *input.active_popup = TopPopup::None;
                 actions.open_file_dialog = true;
             }
+        },
+    );
 
-            // Center-right: Scoreboard Ticket Strip (OPFOR Red vs Clock vs BLUFOR Blue)
-            if let (Some(replay), Some(state)) = (input.replay, input.state) {
-                ui.add_space(12.0);
-                draw_ticket_strip(ui, replay, state, input);
-            }
-        });
-    });
+    // 3. Visually centered BF5/BF6 Scoreboard Strip over the map canvas area
+    if let (Some(replay), Some(state)) = (input.replay, input.state) {
+        let gap_left = left_end_x + 12.0;
+        let gap_right = right_start_x - 12.0;
+        let avail = (gap_right - gap_left).max(0.0);
+        if avail >= 180.0 {
+            let strip_w = avail.min(360.0);
+            // Center visually over the map canvas when docked right inspector is open,
+            // clamped strictly inside `[gap_left, gap_right]` so zero overlap can occur.
+            let target_cx = if input.inspector_open {
+                let est_panel_w = (input.screen_rect.width() * 0.34).clamp(248.0, 320.0);
+                (full_rect.left() + (full_rect.width() - est_panel_w) * 0.5).max(gap_left)
+            } else {
+                full_rect.center().x
+            };
+            let min_x = (target_cx - strip_w * 0.5).clamp(gap_left, gap_right - strip_w);
+            let strip_rect =
+                Rect::from_min_size(pos2(min_x, full_rect.top()), vec2(strip_w, bar_h));
+            let resp = ui.scope_builder(
+                UiBuilder::new()
+                    .max_rect(strip_rect)
+                    .layout(Layout::centered_and_justified(
+                        eframe::egui::Direction::LeftToRight,
+                    )),
+                |ui| {
+                    ui.horizontal(|ui| {
+                        draw_ticket_strip_ltr(ui, replay, state, input);
+                    });
+                },
+            );
+            actions.scoreboard_strip_rect = Some(resp.response.rect);
+        }
+    }
 }
 
 fn draw_mobile_bar(ui: &mut Ui, input: &mut TopHudInput<'_>) {
     ui.horizontal(|ui| {
         ui.set_min_height(40.0);
         if let (Some(replay), Some(state)) = (input.replay, input.state) {
-            // Compact OPFOR | CLOCK | BLUFOR pill
+            // Compact OPFOR | ELAPSED CLOCK | BLUFOR pill
             ui.label(
                 RichText::new(format!(
                     "{} {}",
@@ -191,7 +254,7 @@ fn draw_mobile_bar(ui: &mut Ui, input: &mut TopHudInput<'_>) {
             );
             ui.label(RichText::new("|").color(theme::POPUP_BORDER));
             ui.label(
-                RichText::new(replay.countdown_clock_at_tick(input.current_tick))
+                RichText::new(replay.elapsed_clock_at_tick(input.current_tick))
                     .monospace()
                     .size(13.5)
                     .color(theme::TEXT),
@@ -235,73 +298,22 @@ fn draw_mobile_bar(ui: &mut Ui, input: &mut TopHudInput<'_>) {
     });
 }
 
-fn draw_ticket_strip(ui: &mut Ui, replay: &Replay, state: &WorldState, input: &TopHudInput<'_>) {
-    // Remember outer layout is right_to_left, so paint BLUFOR -> CLOCK -> OPFOR in right-to-left order
-    // (visually left-to-right: OPFOR [Red] | CLOCK | BLUFOR [Blue]).
+fn draw_ticket_strip_ltr(
+    ui: &mut Ui,
+    replay: &Replay,
+    state: &WorldState,
+    input: &TopHudInput<'_>,
+) {
     let (d_op, d_blu) = input.prev_tickets.map_or((0, 0), |(po, pb)| {
         (state.tickets_opfor - po, state.tickets_blufor - pb)
     });
 
-    // BLUFOR (Team 2 — Blue, rightmost in the ticket strip)
+    // OPFOR (Team 1 — Red, left side)
     paint_hud_flag(
         ui,
         input.catalog,
         input.atlas_tex,
-        &replay.details.blufor_team,
-    );
-    if d_blu != 0 {
-        ui.label(
-            RichText::new(format!("{d_blu:+}"))
-                .monospace()
-                .size(10.5)
-                .color(theme::MUTED),
-        );
-    }
-    ui.label(
-        RichText::new(format!(
-            "{}  {}",
-            state.tickets_blufor,
-            short_faction(&replay.details.blufor_team)
-        ))
-        .monospace()
-        .size(14.5)
-        .color(theme::BLUFOR_BLUE),
-    );
-
-    ui.label(RichText::new("|").color(theme::POPUP_BORDER));
-
-    // Match Clock + Insurgency Intel
-    if replay
-        .details
-        .gamemode
-        .eq_ignore_ascii_case("gpm_insurgency")
-    {
-        ui.label(
-            RichText::new(format!("INT {}", state.intel))
-                .monospace()
-                .size(11.5)
-                .color(theme::WARN_AMBER),
-        );
-    }
-    ui.label(
-        RichText::new(replay.countdown_clock_at_tick(input.current_tick))
-            .monospace()
-            .size(14.5)
-            .color(theme::TEXT),
-    );
-
-    ui.label(RichText::new("|").color(theme::POPUP_BORDER));
-
-    // OPFOR (Team 1 — Red, leftmost in the ticket strip)
-    ui.label(
-        RichText::new(format!(
-            "{}  {}",
-            short_faction(&replay.details.opfor_team),
-            state.tickets_opfor
-        ))
-        .monospace()
-        .size(14.5)
-        .color(theme::OPFOR_RED),
+        &replay.details.opfor_team,
     );
     if d_op != 0 {
         ui.label(
@@ -311,11 +323,75 @@ fn draw_ticket_strip(ui: &mut Ui, replay: &Replay, state: &WorldState, input: &T
                 .color(theme::MUTED),
         );
     }
+    ui.label(
+        RichText::new(format!(
+            "{} {}",
+            short_faction(&replay.details.opfor_team),
+            state.tickets_opfor
+        ))
+        .monospace()
+        .size(14.0)
+        .color(theme::OPFOR_RED),
+    );
+
+    ui.label(RichText::new("|").color(theme::POPUP_BORDER));
+
+    // Unified Elapsed Match Clock (hover shows countdown & total duration)
+    let elapsed_str = replay.elapsed_clock_at_tick(input.current_tick);
+    let dur_str = format_hms_padded(replay.duration_seconds());
+    let rem_str = replay.countdown_clock_at_tick(input.current_tick);
+    ui.label(
+        RichText::new(elapsed_str)
+            .monospace()
+            .size(14.0)
+            .color(theme::TEXT),
+    )
+    .on_hover_text(format!(
+        "Elapsed: {} / {dur_str}\nRound Countdown: {rem_str}\nTick: {} / {}",
+        replay.elapsed_clock_at_tick(input.current_tick),
+        input.current_tick,
+        replay.tick_count()
+    ));
+
+    if replay
+        .details
+        .gamemode
+        .eq_ignore_ascii_case("gpm_insurgency")
+    {
+        ui.label(
+            RichText::new(format!("INT {}", state.intel))
+                .monospace()
+                .size(11.0)
+                .color(theme::WARN_AMBER),
+        );
+    }
+
+    ui.label(RichText::new("|").color(theme::POPUP_BORDER));
+
+    // BLUFOR (Team 2 — Blue, right side)
+    ui.label(
+        RichText::new(format!(
+            "{} {}",
+            state.tickets_blufor,
+            short_faction(&replay.details.blufor_team)
+        ))
+        .monospace()
+        .size(14.0)
+        .color(theme::BLUFOR_BLUE),
+    );
+    if d_blu != 0 {
+        ui.label(
+            RichText::new(format!("{d_blu:+}"))
+                .monospace()
+                .size(10.5)
+                .color(theme::MUTED),
+        );
+    }
     paint_hud_flag(
         ui,
         input.catalog,
         input.atlas_tex,
-        &replay.details.opfor_team,
+        &replay.details.blufor_team,
     );
 }
 
@@ -333,7 +409,7 @@ fn paint_hud_flag(
         return;
     };
     let aspect = (w as f32 / h.max(1) as f32).clamp(1.0, 2.0);
-    let draw_h = 16.0;
+    let draw_h = 15.0;
     let draw_w = draw_h * aspect;
     let img = Image::new((tex_id, vec2(draw_w, draw_h)))
         .uv(Rect::from_min_max(pos2(u0, v0), pos2(u1, v1)));
@@ -407,6 +483,14 @@ fn draw_active_popup(
                             );
                             let enter = edit.lost_focus()
                                 && ui.ctx().input(|i| i.key_pressed(eframe::egui::Key::Enter));
+                            #[cfg(target_arch = "wasm32")]
+                            ui.label(
+                                RichText::new(
+                                    "Browser CORS may block some PR archives — download & use OPEN FILE if blocked.",
+                                )
+                                .size(10.5)
+                                .color(theme::MUTED),
+                            );
                             ui.add_space(6.0);
                             if (ui
                                 .add(theme::tile(
@@ -443,6 +527,14 @@ fn draw_active_popup(
                                 TextEdit::singleline(input.url_draft)
                                     .hint_text("https://.../match.PRdemo")
                                     .desired_width(ui.available_width()),
+                            );
+                            #[cfg(target_arch = "wasm32")]
+                            ui.label(
+                                RichText::new(
+                                    "CORS blocked? Download the .PRdemo and tap OPEN LOCAL FILE.",
+                                )
+                                .size(10.5)
+                                .color(theme::MUTED),
                             );
                             if ui
                                 .add(theme::action(

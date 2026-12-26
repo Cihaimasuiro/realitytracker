@@ -1,27 +1,29 @@
 //! Main `TrackerApp` state, playback engine, keyboard shortcuts, lazy map eviction,
-//! and responsive Desktop (`>= 720 pt`) + Mobile (`< 720 pt`) layout orchestration.
+//! BF5/BF6 Empty Tactical Lobby, and responsive Desktop + Mobile HUD orchestration.
 
 use std::error::Error;
 
 use eframe::egui::{
-    self, vec2, CentralPanel, ColorImage, Context, Id, Key, Panel, Rect, TextureHandle,
-    TextureOptions, Ui,
+    self, pos2, vec2, Align2, CentralPanel, Color32, ColorImage, Context, CornerRadius, FontId,
+    Frame, Id, Image, Key, Margin, Panel, Pos2, Rect, RichText, ScrollArea, Sense, Stroke,
+    TextEdit, TextureHandle, TextureOptions, Ui,
 };
-use prdemo_assets::{AssetCatalog, RgbaTexture};
-use prdemo_core::{InterpolatedWorld, Replay, Team, WorldState};
+use prdemo_assets::{decode_png, AssetCatalog, RgbaTexture};
+use prdemo_core::{InterpolatedWorld, Replay, Team, Vec3i16, WorldState};
 
 use crate::camera::Camera;
 use crate::canvas::{
     draw_map_canvas, CanvasDrawContext, CanvasInteractionState, IncidentHighlight, LayerSettings,
-    Selection,
+    Selection, TrailMode,
 };
 use crate::cli::LaunchArgs;
 use crate::fetch::{AsyncLoader, LoadEvent, EXAMPLES};
 use crate::hud_timeline::{draw_timeline, TimelineInput};
 use crate::hud_top::{draw_top_hud, TopHudInput, TopPopup};
 use crate::inspector::{
-    draw_desktop_inspector, draw_mobile_entity_card, draw_mobile_sheet, FeedFilter,
-    InspectorActions, InspectorState, InspectorTab,
+    draw_desktop_entity_card, draw_desktop_inspector, draw_mobile_entity_card, draw_mobile_sheet,
+    draw_scoreboard_modal, AssetsSubTab, FeedFilter, FeedScope, InspectorActions, InspectorState,
+    InspectorTab,
 };
 use crate::safe_insets::{is_mobile_layout, SafeInsets};
 #[cfg(all(feature = "shots", not(target_arch = "wasm32")))]
@@ -30,11 +32,13 @@ use crate::theme;
 
 pub type StartError = Box<dyn Error + Send + Sync>;
 
-const STORAGE_LAYERS_KEY: &str = "prdemo_layers_v1";
+const STORAGE_LAYERS_KEY: &str = "prdemo_layers_v2";
+const EMBEDDED_LOGO_PNG: &[u8] = include_bytes!("../assets/icon.png");
 
 pub struct TrackerApp {
     catalog: AssetCatalog,
     atlas_handle: Option<TextureHandle>,
+    logo_handle: Option<TextureHandle>,
     /// Single active minimap GPU texture; dropped immediately when switching replays.
     active_map_name: Option<String>,
     map_handle: Option<TextureHandle>,
@@ -59,31 +63,48 @@ pub struct TrackerApp {
     pub layers: LayerSettings,
     pub selection: Selection,
     pub selected_squad: Option<(Team, u8)>,
+    pub pinned_player: Option<u8>,
+    pub locked_kill: Option<usize>,
+    pub ruler_mode: bool,
+    pub scoreboard_open: bool,
     pub highlight: Option<IncidentHighlight>,
     canvas_interaction: CanvasInteractionState,
+
+    /// Cached sampled breadcrumb trail for selected/followed player or vehicle.
+    cached_trail_key: Option<(Selection, usize, TrailMode)>,
+    cached_trail_points: Vec<(usize, Vec3i16)>,
 
     pub inspector_open: bool,
     pub mobile_sheet_open: bool,
     pub active_tab: InspectorTab,
     pub feed_filter: FeedFilter,
+    pub feed_scope: FeedScope,
     pub feed_query: String,
+    pub squad_query: String,
+    pub assets_tab: AssetsSubTab,
     pub bookmark_draft: String,
     pub active_popup: TopPopup,
     pub url_draft: String,
+    pub lobby_url_open: bool,
     pub safe_insets: SafeInsets,
 
     pending_args: LaunchArgs,
     last_frame_time: Option<f64>,
+    last_lobby_card_h: f32,
 
     /// Layout rects recorded each frame for headless UI regression assertions.
     pub last_canvas_rect: Option<Rect>,
     pub last_top_bar_rect: Option<Rect>,
+    pub last_scoreboard_strip_rect: Option<Rect>,
     pub last_dock_rect: Option<Rect>,
     pub last_scrubber_rect: Option<Rect>,
+    pub last_clock_rect: Option<Rect>,
     pub last_popup_rect: Option<Rect>,
     pub last_sheet_rect: Option<Rect>,
     pub last_detail_card_rect: Option<Rect>,
     pub last_first_feed_row_rect: Option<Rect>,
+    pub last_lobby_card_rect: Option<Rect>,
+    pub last_lobby_cta_rect: Option<Rect>,
 
     #[cfg(target_os = "android")]
     android_open_picker: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
@@ -123,9 +144,8 @@ impl TrackerApp {
             .unwrap_or_default();
 
         let mut app = Self::build_inner(args, layers, loader)?;
-        app.upload_atlas(&cc.egui_ctx);
+        app.upload_static_textures(&cc.egui_ctx);
 
-        // Kick off initial replay load if requested via CLI or URL query parameter.
         if let Some(src) = app.pending_args.demo.clone() {
             app.request_load_source(src, Some(cc.egui_ctx.clone()));
         }
@@ -159,6 +179,7 @@ impl TrackerApp {
         Ok(Self {
             catalog,
             atlas_handle: None,
+            logo_handle: None,
             active_map_name: None,
             map_handle: None,
             loader,
@@ -178,27 +199,42 @@ impl TrackerApp {
             layers,
             selection: Selection::None,
             selected_squad: None,
+            pinned_player: None,
+            locked_kill: None,
+            ruler_mode: false,
+            scoreboard_open: false,
             highlight: None,
             canvas_interaction: CanvasInteractionState::default(),
+            cached_trail_key: None,
+            cached_trail_points: Vec::new(),
             inspector_open: true,
             mobile_sheet_open,
             active_tab,
             feed_filter: FeedFilter::All,
+            feed_scope: FeedScope::Live,
             feed_query: String::new(),
+            squad_query: String::new(),
+            assets_tab: AssetsSubTab::Active,
             bookmark_draft: String::new(),
             active_popup: TopPopup::None,
             url_draft: String::new(),
+            lobby_url_open: false,
             safe_insets,
             pending_args: args,
             last_frame_time: None,
+            last_lobby_card_h: 360.0,
             last_canvas_rect: None,
             last_top_bar_rect: None,
+            last_scoreboard_strip_rect: None,
             last_dock_rect: None,
             last_scrubber_rect: None,
+            last_clock_rect: None,
             last_popup_rect: None,
             last_sheet_rect: None,
             last_detail_card_rect: None,
             last_first_feed_row_rect: None,
+            last_lobby_card_rect: None,
+            last_lobby_cta_rect: None,
             #[cfg(target_os = "android")]
             android_open_picker: None,
             #[cfg(all(feature = "shots", not(target_arch = "wasm32")))]
@@ -221,7 +257,8 @@ impl TrackerApp {
     /// Re-uploads GPU textures cleanly after an Android OpenGL ES surface resume.
     pub fn reload_active_textures(&mut self, ctx: &Context) {
         self.atlas_handle = None;
-        self.upload_atlas(ctx);
+        self.logo_handle = None;
+        self.upload_static_textures(ctx);
         if let Some(map_name) = self.active_map_name.clone() {
             self.map_handle = None;
             self.loader.load_map_async(map_name, Some(ctx.clone()));
@@ -272,7 +309,14 @@ impl TrackerApp {
         self.is_playing = false;
         self.selection = Selection::None;
         self.selected_squad = None;
+        self.pinned_player = None;
+        self.locked_kill = None;
+        self.ruler_mode = false;
+        self.scoreboard_open = false;
         self.highlight = None;
+        self.canvas_interaction.ruler = None;
+        self.cached_trail_key = None;
+        self.cached_trail_points.clear();
         self.camera.reset();
 
         if let (Some(cx), Some(cy)) = (
@@ -290,6 +334,7 @@ impl TrackerApp {
         self.replay_source = Some(source);
         self.loading_status = None;
         self.error_banner = None;
+        self.lobby_url_open = false;
     }
 
     /// Synchronously installs a map image texture (useful for headless tests).
@@ -344,17 +389,26 @@ impl TrackerApp {
         self.loader.load_demo_source(source, ctx);
     }
 
-    fn upload_atlas(&mut self, ctx: &Context) {
-        if self.atlas_handle.is_some() {
-            return;
+    fn upload_static_textures(&mut self, ctx: &Context) {
+        if self.atlas_handle.is_none() {
+            if let Ok(tex) = AssetCatalog::decode_embedded_atlas() {
+                let img = ColorImage::from_rgba_unmultiplied(
+                    [tex.width as usize, tex.height as usize],
+                    &tex.rgba,
+                );
+                self.atlas_handle =
+                    Some(ctx.load_texture("prdemo_atlas_hd", img, TextureOptions::LINEAR));
+            }
         }
-        if let Ok(tex) = AssetCatalog::decode_embedded_atlas() {
-            let img = ColorImage::from_rgba_unmultiplied(
-                [tex.width as usize, tex.height as usize],
-                &tex.rgba,
-            );
-            self.atlas_handle =
-                Some(ctx.load_texture("prdemo_atlas_hd", img, TextureOptions::LINEAR));
+        if self.logo_handle.is_none() {
+            if let Ok(tex) = decode_png(EMBEDDED_LOGO_PNG) {
+                let img = ColorImage::from_rgba_unmultiplied(
+                    [tex.width as usize, tex.height as usize],
+                    &tex.rgba,
+                );
+                self.logo_handle =
+                    Some(ctx.load_texture("prdemo_app_logo", img, TextureOptions::LINEAR));
+            }
         }
     }
 
@@ -371,7 +425,6 @@ impl TrackerApp {
                 LoadEvent::MapLoaded {
                     map_name, texture, ..
                 } => {
-                    // Only accept map if it still matches the active replay.
                     if self.active_map_name.as_deref() == Some(map_name.as_str()) {
                         self.install_map_texture(ctx, map_name, texture);
                     }
@@ -500,6 +553,58 @@ impl TrackerApp {
         ctx.request_repaint();
     }
 
+    fn refresh_trail_cache(&mut self) {
+        let Some(replay) = &self.replay else {
+            self.cached_trail_key = None;
+            self.cached_trail_points.clear();
+            return;
+        };
+        if self.layers.trail_mode == TrailMode::Off {
+            self.cached_trail_key = None;
+            self.cached_trail_points.clear();
+            return;
+        }
+
+        // Track selected player/vehicle, or followed target if nothing selected.
+        let target = match self.selection {
+            Selection::Player(id) => Selection::Player(id),
+            Selection::Vehicle(id) => Selection::Vehicle(id),
+            _ => match self.camera.follow {
+                Some(crate::camera::FollowTarget::Player(id)) => Selection::Player(id),
+                Some(crate::camera::FollowTarget::Vehicle(id)) => Selection::Vehicle(id),
+                None => Selection::None,
+            },
+        };
+        if matches!(target, Selection::None | Selection::Projectile(_)) {
+            self.cached_trail_key = None;
+            self.cached_trail_points.clear();
+            return;
+        }
+
+        let bucket = self.current_tick / 4;
+        let key = (target, bucket, self.layers.trail_mode);
+        if self.cached_trail_key == Some(key) {
+            return;
+        }
+
+        let (window_ticks, current_life) = match self.layers.trail_mode {
+            TrailMode::Off => (0, false),
+            TrailMode::Seconds30 => (replay.seconds_to_ticks(30.0), false),
+            TrailMode::Seconds120 => (replay.seconds_to_ticks(120.0), false),
+            TrailMode::CurrentLife => (replay.seconds_to_ticks(600.0), true),
+        };
+        self.cached_trail_points = match target {
+            Selection::Player(pid) => {
+                replay.sample_player_trail(pid, self.current_tick, window_ticks, current_life)
+            }
+            Selection::Vehicle(vid) => {
+                replay.sample_vehicle_trail(vid, self.current_tick, window_ticks)
+            }
+            _ => Vec::new(),
+        };
+        self.cached_trail_key = Some(key);
+    }
+
     fn handle_hotkeys(&mut self, ctx: &Context) {
         if ctx.egui_wants_keyboard_input() {
             return;
@@ -508,11 +613,27 @@ impl TrackerApp {
             if i.key_pressed(Key::Space) && self.replay.is_some() {
                 self.is_playing = !self.is_playing;
             }
+            if i.key_pressed(Key::Tab) && self.replay.is_some() {
+                self.scoreboard_open = !self.scoreboard_open;
+            }
+            if i.key_pressed(Key::M) && self.replay.is_some() {
+                self.ruler_mode = !self.ruler_mode;
+                if !self.ruler_mode {
+                    self.canvas_interaction.ruler = None;
+                }
+            }
             if i.key_pressed(Key::Escape) {
-                if self.active_popup != TopPopup::None {
+                if self.scoreboard_open {
+                    self.scoreboard_open = false;
+                } else if self.active_popup != TopPopup::None {
                     self.active_popup = TopPopup::None;
                 } else if self.mobile_sheet_open {
                     self.mobile_sheet_open = false;
+                } else if self.ruler_mode || self.canvas_interaction.ruler.is_some() {
+                    self.ruler_mode = false;
+                    self.canvas_interaction.ruler = None;
+                } else if self.locked_kill.is_some() {
+                    self.locked_kill = None;
                 } else if self.camera.follow.is_some() {
                     self.camera.follow = None;
                 } else {
@@ -520,22 +641,22 @@ impl TrackerApp {
                 }
             }
             let step = if i.modifiers.shift { 40isize } else { 10isize };
-            if i.key_pressed(Key::ArrowLeft) {
+            if i.key_pressed(Key::ArrowLeft) && self.replay.is_some() {
                 let target = self.current_tick.saturating_sub(step as usize).max(1);
                 self.seek_to_tick(target);
             }
-            if i.key_pressed(Key::ArrowRight) {
+            if i.key_pressed(Key::ArrowRight) && self.replay.is_some() {
                 self.seek_to_tick(self.current_tick.saturating_add(step as usize));
             }
-            if i.key_pressed(Key::Z) {
+            if i.key_pressed(Key::Z) && self.replay.is_some() {
                 self.active_tab = InspectorTab::Squads;
                 self.inspector_open = true;
             }
-            if i.key_pressed(Key::X) || i.key_pressed(Key::T) {
+            if (i.key_pressed(Key::X) || i.key_pressed(Key::T)) && self.replay.is_some() {
                 self.active_tab = InspectorTab::Feed;
                 self.inspector_open = true;
             }
-            if i.key_pressed(Key::C) {
+            if i.key_pressed(Key::C) && self.replay.is_some() {
                 self.active_tab = InspectorTab::Assets;
                 self.inspector_open = true;
             }
@@ -627,18 +748,26 @@ impl TrackerApp {
         self.handle_dropped_files(&ctx);
         self.advance_playback(&ctx);
         self.handle_hotkeys(&ctx);
+        self.refresh_trail_cache();
 
         let screen_rect = ctx.content_rect();
         let is_mobile = is_mobile_layout(screen_rect);
+        let has_replay = self.replay.is_some();
         let atlas_tex = self.atlas_handle.as_ref().map(|h| h.id());
         let map_tex = self.map_handle.as_ref().map(|h| h.id());
 
+        self.last_scoreboard_strip_rect = None;
+        self.last_dock_rect = None;
+        self.last_scrubber_rect = None;
+        self.last_clock_rect = None;
         self.last_popup_rect = None;
         self.last_sheet_rect = None;
         self.last_detail_card_rect = None;
         self.last_first_feed_row_rect = None;
+        self.last_lobby_card_rect = None;
+        self.last_lobby_cta_rect = None;
 
-        // --- 1. Top HUD Strip ---
+        // --- 1. Top HUD Strip (slim header always shown; dead replay buttons hidden when empty) ---
         let mut top_actions = Default::default();
         Panel::top("prdemo_top_hud")
             .frame(egui::Frame::NONE)
@@ -651,6 +780,7 @@ impl TrackerApp {
                     catalog: &self.catalog,
                     atlas_tex,
                     inspector_open: self.inspector_open,
+                    scoreboard_open: self.scoreboard_open,
                     is_mobile,
                     safe_insets: self.safe_insets,
                     screen_rect,
@@ -661,6 +791,7 @@ impl TrackerApp {
                 top_actions = draw_top_hud(ui, &mut top_in);
             });
         self.last_top_bar_rect = top_actions.top_bar_rect;
+        self.last_scoreboard_strip_rect = top_actions.scoreboard_strip_rect;
         self.last_popup_rect = top_actions.popup_rect;
 
         if top_actions.open_file_dialog {
@@ -675,60 +806,64 @@ impl TrackerApp {
         if top_actions.toggle_inspector {
             self.inspector_open = !self.inspector_open;
         }
+        if top_actions.toggle_scoreboard && has_replay {
+            self.scoreboard_open = !self.scoreboard_open;
+        }
 
-        // --- 2. Bottom Timeline Bar / Mobile Playback Dock ---
-        let mut tl_actions = Default::default();
-        let dock_resp = Panel::bottom("prdemo_timeline_bar")
-            .frame(egui::Frame::NONE)
-            .show(ui, |ui| {
-                let tl_in = TimelineInput {
-                    replay: self.replay.as_ref(),
-                    current_tick: self.current_tick,
-                    is_playing: self.is_playing,
-                    speed: self.speed,
-                    is_mobile,
-                    mobile_sheet_open: self.mobile_sheet_open,
-                    safe_insets: self.safe_insets,
-                };
-                tl_actions = draw_timeline(ui, &tl_in);
-            });
-        self.last_dock_rect = tl_actions.dock_rect;
-        self.last_scrubber_rect = tl_actions.scrubber_rect;
-        let dock_top_y = dock_resp.response.rect.top();
+        // --- 2. Bottom Timeline Bar / Mobile Playback Dock (ONLY when replay is loaded!) ---
+        let mut dock_top_y = self.safe_insets.safe_bottom_limit(screen_rect);
+        if has_replay {
+            let mut tl_actions = Default::default();
+            let dock_resp = Panel::bottom("prdemo_timeline_bar")
+                .frame(egui::Frame::NONE)
+                .show(ui, |ui| {
+                    let tl_in = TimelineInput {
+                        replay: self.replay.as_ref(),
+                        current_tick: self.current_tick,
+                        is_playing: self.is_playing,
+                        speed: self.speed,
+                        is_mobile,
+                        mobile_sheet_open: self.mobile_sheet_open,
+                        safe_insets: self.safe_insets,
+                    };
+                    tl_actions = draw_timeline(ui, &tl_in);
+                });
+            self.last_dock_rect = tl_actions.dock_rect;
+            self.last_scrubber_rect = tl_actions.scrubber_rect;
+            self.last_clock_rect = tl_actions.clock_rect;
+            dock_top_y = dock_resp.response.rect.top();
 
-        if tl_actions.toggle_play && self.replay.is_some() {
-            self.is_playing = !self.is_playing;
-        }
-        if tl_actions.step_delta != 0 {
-            let next = (self.current_tick as isize + tl_actions.step_delta).max(1) as usize;
-            self.seek_to_tick(next);
-        }
-        if let Some(target) = tl_actions.seek_to_tick {
-            self.seek_to_tick(target);
-        }
-        if let Some(spd) = tl_actions.set_speed {
-            self.speed = spd;
-        }
-        if tl_actions.add_bookmark_now {
-            if let Some(replay) = &mut self.replay {
-                let lbl = format!(
-                    "Mark @ {}",
-                    replay.countdown_clock_at_tick(self.current_tick)
-                );
-                replay.events.add_bookmark(self.current_tick, lbl);
-                self.toast_message = Some(("Bookmark added".to_owned(), 2.0));
+            if tl_actions.toggle_play {
+                self.is_playing = !self.is_playing;
+            }
+            if tl_actions.step_delta != 0 {
+                let next = (self.current_tick as isize + tl_actions.step_delta).max(1) as usize;
+                self.seek_to_tick(next);
+            }
+            if let Some(target) = tl_actions.seek_to_tick {
+                self.seek_to_tick(target);
+            }
+            if let Some(spd) = tl_actions.set_speed {
+                self.speed = spd;
+            }
+            if tl_actions.add_bookmark_now {
+                if let Some(replay) = &mut self.replay {
+                    let lbl = format!("Mark @ {}", replay.elapsed_clock_at_tick(self.current_tick));
+                    replay.events.add_bookmark(self.current_tick, lbl);
+                    self.toast_message = Some(("Bookmark added".to_owned(), 2.0));
+                }
+            }
+            if tl_actions.toggle_mobile_sheet {
+                self.mobile_sheet_open = !self.mobile_sheet_open;
+                if self.mobile_sheet_open {
+                    self.active_popup = TopPopup::None;
+                }
             }
         }
-        if tl_actions.toggle_mobile_sheet {
-            self.mobile_sheet_open = !self.mobile_sheet_open;
-            if self.mobile_sheet_open {
-                self.active_popup = TopPopup::None;
-            }
-        }
 
-        // --- 3. Desktop / Tablet Docked Right Inspector (`width >= 720 && height >= 520`) ---
+        // --- 3. Desktop / Tablet Docked Right Inspector (ONLY when replay is loaded!) ---
         let mut insp_actions = InspectorActions::default();
-        if !is_mobile && self.inspector_open {
+        if has_replay && !is_mobile && self.inspector_open {
             let default_w = (screen_rect.width() * 0.34).clamp(248.0, 320.0);
             Panel::right("prdemo_right_inspector")
                 .default_size(default_w)
@@ -737,17 +872,21 @@ impl TrackerApp {
                 .show(ui, |ui| {
                     let mut st = InspectorState {
                         replay: self.replay.as_ref(),
-                        state: self.replay.as_ref().map(|_| &self.curr_state),
+                        state: Some(&self.curr_state),
                         current_tick: self.current_tick,
                         catalog: &self.catalog,
                         atlas_tex,
                         active_tab: &mut self.active_tab,
                         feed_filter: &mut self.feed_filter,
+                        feed_scope: &mut self.feed_scope,
                         feed_query: &mut self.feed_query,
+                        squad_query: &mut self.squad_query,
+                        assets_tab: &mut self.assets_tab,
                         bookmark_draft: &mut self.bookmark_draft,
                         layers: &mut self.layers,
                         selection: self.selection,
                         selected_squad: self.selected_squad,
+                        pinned_player: self.pinned_player,
                         follow: self.camera.follow,
                         is_mobile: false,
                     };
@@ -755,10 +894,12 @@ impl TrackerApp {
                 });
         }
 
-        // --- 4. Central Full-Bleed Map Canvas (or Welcome Empty State) ---
-        let overlay_blocks =
-            self.active_popup != TopPopup::None || (is_mobile && self.mobile_sheet_open);
+        // --- 4. Central Full-Bleed Map Canvas (or BF5/BF6 Empty Tactical Lobby) ---
+        let overlay_blocks = self.active_popup != TopPopup::None
+            || self.scoreboard_open
+            || (is_mobile && self.mobile_sheet_open);
 
+        let mut desktop_card_actions = InspectorActions::default();
         CentralPanel::default()
             .frame(egui::Frame::NONE.fill(theme::BG_CANVAS))
             .show(ui, |ui| {
@@ -779,6 +920,10 @@ impl TrackerApp {
                         layers: &self.layers,
                         selection: &mut self.selection,
                         selected_squad: &mut self.selected_squad,
+                        pinned_player: self.pinned_player,
+                        locked_kill: self.locked_kill,
+                        trail_points: &self.cached_trail_points,
+                        ruler_mode: &mut self.ruler_mode,
                         camera: &mut self.camera,
                         highlight: self.highlight,
                         overlay_blocks_input: overlay_blocks,
@@ -790,28 +935,68 @@ impl TrackerApp {
                     if res.stop_follow_clicked {
                         self.camera.follow = None;
                     }
+                    if res.clear_locked_kill_clicked {
+                        self.locked_kill = None;
+                    }
+                    if res.fit_camera_clicked {
+                        self.camera.reset();
+                    }
+
+                    // Desktop Bottom-Left Selected-Entity Tactical Card
+                    if !is_mobile && !overlay_blocks && !matches!(self.selection, Selection::None) {
+                        let mut dummy_tab = self.active_tab;
+                        let mut dummy_filter = self.feed_filter;
+                        let mut dummy_scope = self.feed_scope;
+                        let mut dummy_fq = String::new();
+                        let mut dummy_sq = String::new();
+                        let mut dummy_at = self.assets_tab;
+                        let mut dummy_bm = String::new();
+                        let mut dummy_layers = self.layers.clone();
+                        let st = InspectorState {
+                            replay: self.replay.as_ref(),
+                            state: Some(&self.curr_state),
+                            current_tick: self.current_tick,
+                            catalog: &self.catalog,
+                            atlas_tex,
+                            active_tab: &mut dummy_tab,
+                            feed_filter: &mut dummy_filter,
+                            feed_scope: &mut dummy_scope,
+                            feed_query: &mut dummy_fq,
+                            squad_query: &mut dummy_sq,
+                            assets_tab: &mut dummy_at,
+                            bookmark_draft: &mut dummy_bm,
+                            layers: &mut dummy_layers,
+                            selection: self.selection,
+                            selected_squad: self.selected_squad,
+                            pinned_player: self.pinned_player,
+                            follow: self.camera.follow,
+                            is_mobile: false,
+                        };
+                        desktop_card_actions = draw_desktop_entity_card(ui, res.canvas_rect, &st);
+                        self.last_detail_card_rect = desktop_card_actions.detail_card_rect;
+                    }
                 } else {
                     self.last_canvas_rect = Some(ui.available_rect_before_wrap());
-                    self.draw_empty_welcome(ui, &ctx, is_mobile);
+                    self.draw_empty_lobby(ui, &ctx, screen_rect, is_mobile);
                 }
 
-                // Error / Toast strip (wrapped cleanly inside safe horizontal bounds)
+                // Error / Toast strip
                 let toast_x = self.safe_insets.safe_left_x(screen_rect) + 12.0;
                 let toast_max_w =
                     (self.safe_insets.safe_right_x(screen_rect) - toast_x - 12.0).max(180.0);
                 if let Some(err) = &self.error_banner {
                     egui::Area::new(Id::unique("error_toast"))
                         .order(egui::Order::Foreground)
-                        .fixed_pos(egui::pos2(
+                        .fixed_pos(pos2(
                             toast_x,
-                            self.safe_insets.safe_top_y(screen_rect) + 52.0,
+                            self.safe_insets.safe_top_y(screen_rect) + 46.0,
                         ))
                         .show(&ctx, |ui| {
-                            theme::opaque_popup_frame(egui::Margin::same(8)).show(ui, |ui| {
+                            theme::opaque_popup_frame(Margin::same(8)).show(ui, |ui| {
                                 ui.set_max_width(toast_max_w);
                                 ui.add(
                                     egui::Label::new(
-                                        egui::RichText::new(err)
+                                        RichText::new(err)
                                             .monospace()
                                             .size(11.5)
                                             .color(theme::OPFOR_RED),
@@ -823,16 +1008,16 @@ impl TrackerApp {
                 } else if let Some((msg, _)) = &self.toast_message {
                     egui::Area::new(Id::unique("info_toast"))
                         .order(egui::Order::Foreground)
-                        .fixed_pos(egui::pos2(
+                        .fixed_pos(pos2(
                             toast_x,
-                            self.safe_insets.safe_top_y(screen_rect) + 52.0,
+                            self.safe_insets.safe_top_y(screen_rect) + 46.0,
                         ))
                         .show(&ctx, |ui| {
-                            theme::opaque_popup_frame(egui::Margin::same(6)).show(ui, |ui| {
+                            theme::opaque_popup_frame(Margin::same(6)).show(ui, |ui| {
                                 ui.set_max_width(toast_max_w);
                                 ui.add(
                                     egui::Label::new(
-                                        egui::RichText::new(msg)
+                                        RichText::new(msg)
                                             .monospace()
                                             .size(11.0)
                                             .color(theme::TEXT),
@@ -845,21 +1030,25 @@ impl TrackerApp {
             });
 
         // --- 5. Mobile Slide-Up Sheet & Tap-Entity Detail Card ---
-        if is_mobile {
+        if has_replay && is_mobile {
             if self.mobile_sheet_open {
                 let mut st = InspectorState {
                     replay: self.replay.as_ref(),
-                    state: self.replay.as_ref().map(|_| &self.curr_state),
+                    state: Some(&self.curr_state),
                     current_tick: self.current_tick,
                     catalog: &self.catalog,
                     atlas_tex,
                     active_tab: &mut self.active_tab,
                     feed_filter: &mut self.feed_filter,
+                    feed_scope: &mut self.feed_scope,
                     feed_query: &mut self.feed_query,
+                    squad_query: &mut self.squad_query,
+                    assets_tab: &mut self.assets_tab,
                     bookmark_draft: &mut self.bookmark_draft,
                     layers: &mut self.layers,
                     selection: self.selection,
                     selected_squad: self.selected_squad,
+                    pinned_player: self.pinned_player,
                     follow: self.camera.follow,
                     is_mobile: true,
                 };
@@ -867,44 +1056,83 @@ impl TrackerApp {
                     draw_mobile_sheet(ui, screen_rect, self.safe_insets, dock_top_y, &mut st);
                 self.last_sheet_rect = insp_actions.sheet_rect;
             } else if self.active_popup == TopPopup::None
+                && !self.scoreboard_open
                 && !matches!(self.selection, Selection::None)
             {
+                let mut dummy_tab = self.active_tab;
+                let mut dummy_filter = self.feed_filter;
+                let mut dummy_scope = self.feed_scope;
+                let mut dummy_fq = String::new();
+                let mut dummy_sq = String::new();
+                let mut dummy_at = self.assets_tab;
+                let mut dummy_bm = String::new();
+                let mut dummy_layers = self.layers.clone();
                 let st = InspectorState {
                     replay: self.replay.as_ref(),
-                    state: self.replay.as_ref().map(|_| &self.curr_state),
+                    state: Some(&self.curr_state),
                     current_tick: self.current_tick,
                     catalog: &self.catalog,
                     atlas_tex,
-                    active_tab: &mut self.active_tab,
-                    feed_filter: &mut self.feed_filter,
-                    feed_query: &mut self.feed_query,
-                    bookmark_draft: &mut self.bookmark_draft,
-                    layers: &mut self.layers,
+                    active_tab: &mut dummy_tab,
+                    feed_filter: &mut dummy_filter,
+                    feed_scope: &mut dummy_scope,
+                    feed_query: &mut dummy_fq,
+                    squad_query: &mut dummy_sq,
+                    assets_tab: &mut dummy_at,
+                    bookmark_draft: &mut dummy_bm,
+                    layers: &mut dummy_layers,
                     selection: self.selection,
                     selected_squad: self.selected_squad,
+                    pinned_player: self.pinned_player,
                     follow: self.camera.follow,
                     is_mobile: true,
                 };
                 let card_actions =
                     draw_mobile_entity_card(ui, screen_rect, self.safe_insets, dock_top_y, &st);
                 self.last_detail_card_rect = card_actions.detail_card_rect;
-                if let Some(sel) = card_actions.select_entity {
-                    self.selection = sel;
-                }
-                if let Some(fol) = card_actions.follow_target {
-                    self.camera.follow = fol;
-                }
+                self.apply_inspector_actions(card_actions);
             }
         }
 
-        // Apply inspector / mobile sheet actions
+        // --- 6. BF5/BF6 `Tab` Match Scoreboard Modal ---
+        let mut sb_actions = InspectorActions::default();
+        if self.scoreboard_open {
+            if let Some(replay) = &self.replay {
+                let (close, acts) = draw_scoreboard_modal(
+                    ui,
+                    screen_rect,
+                    self.safe_insets,
+                    replay,
+                    &self.curr_state,
+                    self.current_tick,
+                    is_mobile,
+                );
+                if close {
+                    self.scoreboard_open = false;
+                }
+                sb_actions = acts;
+            }
+        }
+
         self.last_first_feed_row_rect = insp_actions.first_feed_row_rect;
         self.apply_inspector_actions(insp_actions);
+        self.apply_inspector_actions(desktop_card_actions);
+        self.apply_inspector_actions(sb_actions);
     }
 
     fn apply_inspector_actions(&mut self, actions: InspectorActions) {
         if actions.close_mobile_sheet {
             self.mobile_sheet_open = false;
+        }
+        if actions.toggle_scoreboard {
+            self.scoreboard_open = !self.scoreboard_open;
+        }
+        if actions.toggle_trail_for_selection {
+            self.layers.trail_mode = if self.layers.trail_mode == TrailMode::Off {
+                TrailMode::Seconds30
+            } else {
+                TrailMode::Off
+            };
         }
         if let Some(sel) = actions.select_entity {
             self.selection = sel;
@@ -919,9 +1147,40 @@ impl TrackerApp {
         if let Some(fol) = actions.follow_target {
             self.camera.follow = fol;
         }
+        if let Some(pin) = actions.pin_player {
+            self.pinned_player = pin;
+        }
         if let Some((wx, wz, zoom_in)) = actions.focus_world {
             self.camera.follow = None;
             self.camera.focus_world(wx, wz, zoom_in.then_some(2.5));
+        }
+        if let Some((kill_idx, pre_roll_s)) = actions.jump_to_kill {
+            if let Some(replay) = &self.replay {
+                if let Some(kill) = replay.events.kills.get(kill_idx).cloned() {
+                    let pre_ticks = replay.seconds_to_ticks(pre_roll_s);
+                    let target = kill.tick.saturating_sub(pre_ticks).max(1);
+                    self.seek_to_tick(target);
+                    self.locked_kill = Some(kill_idx);
+                    let focus = match (kill.attacker_pos, kill.victim_pos) {
+                        (Some(a), Some(v)) => Some((
+                            (f32::from(a.x) + f32::from(v.x)) * 0.5,
+                            (f32::from(a.z) + f32::from(v.z)) * 0.5,
+                        )),
+                        (None, Some(v)) => Some((f32::from(v.x), f32::from(v.z))),
+                        (Some(a), None) => Some((f32::from(a.x), f32::from(a.z))),
+                        (None, None) => None,
+                    };
+                    if let Some((wx, wz)) = focus {
+                        self.camera.follow = None;
+                        self.camera.focus_world(wx, wz, Some(2.8));
+                        self.highlight = Some(IncidentHighlight {
+                            world_x: wx,
+                            world_z: wz,
+                            remaining_s: 2.5,
+                        });
+                    }
+                }
+            }
         }
         if let Some((tick, pos)) = actions.jump_to_event {
             self.seek_to_tick(tick.saturating_sub(1).max(1));
@@ -947,60 +1206,347 @@ impl TrackerApp {
         }
     }
 
-    fn draw_empty_welcome(&mut self, ui: &mut Ui, ctx: &Context, is_mobile: bool) {
+    /// BF5/BF6 Tactical Briefing Lobby when `replay.is_none()`:
+    /// - Zero `centered_and_justified` clipping bug!
+    /// - Self-sizing card inside a `ScrollArea::vertical()` fallback so short/landscape viewports (`844×390`) never clip.
+    /// - Subtle tactical grid + corner crosshairs backdrop, interactive drag-and-drop highlight,
+    ///   touch-friendly `OPEN .PRDEMO` + inline `LOAD FROM URL`, and 1-click bundled examples grid.
+    fn draw_empty_lobby(&mut self, ui: &mut Ui, ctx: &Context, screen_rect: Rect, is_mobile: bool) {
+        let full_rect = ui.available_rect_before_wrap();
+        let painter = ui.painter_at(full_rect);
+
+        // 1. Subtle obsidian tactical grid + corner crosshairs backdrop
+        painter.rect_filled(full_rect, CornerRadius::ZERO, theme::SURFACE);
+        let grid_step = 48.0;
+        let grid_stroke = Stroke::new(1.0, Color32::from_rgba_unmultiplied(0x2A, 0x31, 0x3A, 48));
+        let mut gx = full_rect.left() + grid_step;
+        while gx < full_rect.right() {
+            painter.vline(gx, full_rect.top()..=full_rect.bottom(), grid_stroke);
+            gx += grid_step;
+        }
+        let mut gy = full_rect.top() + grid_step;
+        while gy < full_rect.bottom() {
+            painter.hline(full_rect.left()..=full_rect.right(), gy, grid_stroke);
+            gy += grid_step;
+        }
+        // Subtle tactical corner L-ticks
+        let tick = 14.0;
+        let pad = 14.0;
+        let tick_stroke = Stroke::new(1.0, Color32::from_rgba_unmultiplied(0x8A, 0x96, 0xA3, 95));
+        let corners = [
+            (
+                pos2(full_rect.left() + pad, full_rect.top() + pad),
+                1.0f32,
+                1.0f32,
+            ),
+            (
+                pos2(full_rect.right() - pad, full_rect.top() + pad),
+                -1.0,
+                1.0,
+            ),
+            (
+                pos2(full_rect.left() + pad, full_rect.bottom() - pad),
+                1.0,
+                -1.0,
+            ),
+            (
+                pos2(full_rect.right() - pad, full_rect.bottom() - pad),
+                -1.0,
+                -1.0,
+            ),
+        ];
+        for (c, dx, dy) in corners {
+            painter.line_segment([c, pos2(c.x + dx * tick, c.y)], tick_stroke);
+            painter.line_segment([c, pos2(c.x, c.y + dy * tick)], tick_stroke);
+        }
+
+        // 2. Compute safe bounds strictly inside SafeInsets
+        let safe_left = self
+            .safe_insets
+            .safe_left_x(screen_rect)
+            .max(full_rect.left());
+        let safe_right = self
+            .safe_insets
+            .safe_right_x(screen_rect)
+            .min(full_rect.right());
+        let safe_bottom = self
+            .safe_insets
+            .safe_bottom_limit(screen_rect)
+            .min(full_rect.bottom());
+        let safe_rect = Rect::from_min_max(
+            pos2(safe_left, full_rect.top()),
+            pos2(safe_right, safe_bottom.max(full_rect.top() + 80.0)),
+        );
+
+        let compact_h = safe_rect.height() < 460.0;
         let card_w = if is_mobile {
-            (ui.available_width() - 24.0).clamp(240.0, 380.0)
+            (safe_rect.width() - 24.0).clamp(240.0, 520.0)
         } else {
-            460.0
+            (safe_rect.width() - 32.0).clamp(300.0, 560.0)
         };
-        let row_h = if is_mobile { 40.0 } else { 28.0 };
+        let side_pad = ((safe_rect.width() - card_w) * 0.5).max(8.0);
+        let top_pad = ((safe_rect.height() - self.last_lobby_card_h) * 0.42).max(10.0);
+        let hovering_file = ctx.input(|i| !i.raw.hovered_files.is_empty());
+        let btn_h = if is_mobile && !compact_h { 44.0 } else { 34.0 };
+        let ex_h = if is_mobile && !compact_h { 40.0 } else { 28.0 };
 
-        ui.centered_and_justified(|ui| {
-            theme::opaque_popup_frame(egui::Margin::same(14)).show(ui, |ui| {
-                ui.set_width(card_w);
-                ui.label(
-                    egui::RichText::new("REALITY TRACKER  ·  PR:BF2 REPLAY VIEWER")
-                        .family(theme::semibold_family())
-                        .size(14.0)
-                        .color(theme::TEXT),
-                );
-                ui.add_space(4.0);
-                ui.label(
-                    egui::RichText::new("Drop any .PRdemo file onto this window, open a local file, fetch a URL, or launch an example match:")
-                        .size(12.0)
-                        .color(theme::MUTED),
-                );
-                ui.add_space(10.0);
+        let mut open_clicked = false;
+        let mut load_source: Option<String> = None;
 
-                ui.horizontal(|ui| {
-                    if ui
-                        .add(theme::tile(true, "OPEN .PRDEMO FILE", vec2(150.0, row_h)))
-                        .clicked()
-                    {
-                        self.trigger_open_file_dialog(ctx);
-                    }
-                    if ui
-                        .add(theme::action("LOAD URL", vec2(96.0, row_h)))
-                        .clicked()
-                    {
-                        self.active_popup = TopPopup::UrlInput;
-                    }
-                });
+        ui.scope_builder(
+            eframe::egui::UiBuilder::new().max_rect(safe_rect),
+            |ui| {
+                ScrollArea::vertical()
+                    .id_salt("empty_lobby_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.add_space(top_pad);
+                        ui.horizontal(|ui| {
+                            ui.add_space(side_pad);
+                            let card_resp = Frame::NONE
+                                .fill(Color32::from_rgb(0x0D, 0x11, 0x17))
+                                .stroke(Stroke::new(1.0, theme::HAIRLINE))
+                                .corner_radius(CornerRadius::ZERO)
+                                .inner_margin(Margin::same(if compact_h { 12 } else { 18 }))
+                                .show(ui, |ui| {
+                                    let inner_w = card_w - if compact_h { 24.0 } else { 36.0 };
+                                    ui.set_min_width(inner_w);
+                                    ui.set_max_width(inner_w);
+                                    ui.vertical(|ui| {
+                                        ui.set_width(inner_w);
 
-                ui.add_space(10.0);
-                theme::section_header(ui, "EXAMPLE REPLAYS");
-                ui.add_space(4.0);
-                for ex in EXAMPLES {
-                    if ui
-                        .add(theme::action(ex.label, vec2(ui.available_width(), row_h)))
-                        .clicked()
-                    {
-                        self.request_load_source(ex.rel_path.to_owned(), Some(ctx.clone()));
-                    }
-                }
-            });
-        });
+                                        // Header: App logo + REALITY TRACKER + engine subtitle
+                                        ui.horizontal(|ui| {
+                                            if let Some(logo) = &self.logo_handle {
+                                                let sz = if compact_h { 24.0 } else { 32.0 };
+                                                ui.add(Image::new((logo.id(), vec2(sz, sz))));
+                                                ui.add_space(4.0);
+                                            }
+                                            ui.vertical(|ui| {
+                                                ui.label(
+                                                    RichText::new("REALITY TRACKER")
+                                                        .family(theme::semibold_family())
+                                                        .size(if compact_h { 15.0 } else { 18.0 })
+                                                        .color(theme::TEXT),
+                                                );
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "PR:BF2 v{}  ·  RUST TACTICAL REPLAY ENGINE",
+                                                        self.catalog.pr_version
+                                                    ))
+                                                    .monospace()
+                                                    .size(10.5)
+                                                    .color(theme::MUTED),
+                                                );
+                                            });
+                                        });
+
+                                        ui.add_space(if compact_h { 8.0 } else { 12.0 });
+
+                                        // Interactive Drag-and-Drop Zone
+                                        let drop_h = if compact_h { 44.0 } else { 58.0 };
+                                        let (drop_rect, drop_resp) = ui.allocate_exact_size(
+                                            vec2(inner_w, drop_h),
+                                            Sense::click(),
+                                        );
+                                        let drop_border = if hovering_file || drop_resp.hovered() {
+                                            theme::BLUFOR_BLUE
+                                        } else {
+                                            theme::POPUP_BORDER
+                                        };
+                                        let drop_bg = if hovering_file {
+                                            Color32::from_rgba_unmultiplied(0x4D, 0xB8, 0xFF, 24)
+                                        } else {
+                                            theme::INSET
+                                        };
+                                        ui.painter().rect_filled(
+                                            drop_rect,
+                                            CornerRadius::ZERO,
+                                            drop_bg,
+                                        );
+                                        draw_dashed_rect(
+                                            ui.painter(),
+                                            drop_rect,
+                                            Stroke::new(1.2, drop_border),
+                                            6.0,
+                                            4.0,
+                                        );
+                                        let drop_txt = if hovering_file {
+                                            "RELEASE TO PARSE .PRDEMO"
+                                        } else {
+                                            "DROP .PRDEMO FILE HERE  (OR CLICK TO BROWSE)"
+                                        };
+                                        ui.painter().text(
+                                            drop_rect.center(),
+                                            Align2::CENTER_CENTER,
+                                            drop_txt,
+                                            FontId::new(11.0, theme::semibold_family()),
+                                            if hovering_file {
+                                                theme::BLUFOR_BLUE
+                                            } else {
+                                                theme::MUTED
+                                            },
+                                        );
+                                        if drop_resp.clicked() {
+                                            open_clicked = true;
+                                        }
+
+                                        ui.add_space(if compact_h { 8.0 } else { 10.0 });
+
+                                        // Primary Action Row (OPEN .PRDEMO + LOAD FROM URL)
+                                        let half_w = ((inner_w - 8.0) * 0.5).max(100.0);
+                                        let cta_resp = ui.horizontal(|ui| {
+                                            let open_btn = ui.add(theme::tile(
+                                                true,
+                                                "OPEN .PRDEMO",
+                                                vec2(half_w, btn_h),
+                                            ));
+                                            if open_btn.clicked() {
+                                                open_clicked = true;
+                                            }
+                                            let url_btn = ui.add(theme::tile(
+                                                self.lobby_url_open,
+                                                "LOAD FROM URL",
+                                                vec2(half_w, btn_h),
+                                            ));
+                                            if url_btn.clicked() {
+                                                self.lobby_url_open = !self.lobby_url_open;
+                                            }
+                                        });
+                                        self.last_lobby_cta_rect = Some(cta_resp.response.rect);
+
+                                        // Inline URL paste-and-go field
+                                        if self.lobby_url_open {
+                                            ui.add_space(6.0);
+                                            ui.horizontal(|ui| {
+                                                let edit = ui.add(
+                                                    TextEdit::singleline(&mut self.url_draft)
+                                                        .hint_text("https://.../tracker_match.PRdemo")
+                                                        .desired_width((inner_w - 74.0).max(100.0)),
+                                                );
+                                                let enter = edit.lost_focus()
+                                                    && ctx.input(|i| i.key_pressed(Key::Enter));
+                                                if (ui
+                                                    .add(theme::tile(true, "FETCH", vec2(66.0, 26.0)))
+                                                    .clicked()
+                                                    || enter)
+                                                    && !self.url_draft.trim().is_empty()
+                                                {
+                                                    load_source =
+                                                        Some(self.url_draft.trim().to_owned());
+                                                }
+                                            });
+                                            #[cfg(target_arch = "wasm32")]
+                                            ui.label(
+                                                RichText::new(
+                                                    "Note: Some PR server archives block browser CORS — download the file and use OPEN .PRDEMO if blocked.",
+                                                )
+                                                .size(10.0)
+                                                .color(theme::MUTED),
+                                            );
+                                        }
+
+                                        ui.add_space(if compact_h { 8.0 } else { 12.0 });
+                                        theme::section_header(ui, "QUICK LAUNCH — EXAMPLES");
+                                        ui.add_space(5.0);
+
+                                        // 2-column grid on desktop/landscape, 1-column on narrow mobile
+                                        let use_two_cols = card_w >= 420.0;
+                                        if use_two_cols {
+                                            let col_w = ((inner_w - 8.0) * 0.5).max(140.0);
+                                            for pair in EXAMPLES.chunks(2) {
+                                                let item_w =
+                                                    if pair.len() == 1 { inner_w } else { col_w };
+                                                ui.horizontal(|ui| {
+                                                    for ex in pair {
+                                                        if ui
+                                                            .add(theme::action(
+                                                                ex.short_label,
+                                                                vec2(item_w, ex_h),
+                                                            ))
+                                                            .on_hover_text(ex.label)
+                                                            .clicked()
+                                                        {
+                                                            load_source =
+                                                                Some(ex.rel_path.to_owned());
+                                                        }
+                                                    }
+                                                });
+                                            }
+                                        } else {
+                                            for ex in EXAMPLES {
+                                                if ui
+                                                    .add(theme::action(
+                                                        ex.short_label,
+                                                        vec2(inner_w, ex_h),
+                                                    ))
+                                                    .on_hover_text(ex.label)
+                                                    .clicked()
+                                                {
+                                                    load_source = Some(ex.rel_path.to_owned());
+                                                }
+                                            }
+                                        }
+
+                                        ui.add_space(if compact_h { 6.0 } else { 10.0 });
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(
+                                                    "SPACE Play · SCROLL/PINCH Zoom · CLICK Inspect · M Ruler · TAB Scoreboard",
+                                                )
+                                                .monospace()
+                                                .size(10.0)
+                                                .color(theme::MUTED),
+                                            )
+                                            .wrap(),
+                                        );
+                                    });
+                                });
+
+                            // Crisp 2px `#F5F7FA` BF5 top accent bar on the card
+                            let cr = card_resp.response.rect;
+                            ui.painter().rect_filled(
+                                Rect::from_min_max(cr.min, pos2(cr.right(), cr.top() + 2.0)),
+                                CornerRadius::ZERO,
+                                theme::INVERTED_BG,
+                            );
+                            self.last_lobby_card_rect = Some(cr);
+                            self.last_lobby_card_h = cr.height();
+                        });
+                        ui.add_space(12.0);
+                    });
+            },
+        );
+
+        if open_clicked {
+            self.trigger_open_file_dialog(ctx);
+        }
+        if let Some(src) = load_source {
+            self.request_load_source(src, Some(ctx.clone()));
+        }
     }
+}
+
+fn draw_dashed_rect(painter: &egui::Painter, rect: Rect, stroke: Stroke, dash: f32, gap: f32) {
+    let step = dash + gap;
+    let draw_edge = |a: Pos2, b: Pos2| {
+        let v = b - a;
+        let len = v.length();
+        if len <= 0.1 {
+            return;
+        }
+        let dir = v / len;
+        let mut t = 0.0;
+        while t < len {
+            let t_end = (t + dash).min(len);
+            painter.line_segment([a + dir * t, a + dir * t_end], stroke);
+            t += step;
+        }
+    };
+    draw_edge(rect.left_top(), rect.right_top());
+    draw_edge(rect.right_top(), rect.right_bottom());
+    draw_edge(rect.right_bottom(), rect.left_bottom());
+    draw_edge(rect.left_bottom(), rect.left_top());
 }
 
 impl eframe::App for TrackerApp {
@@ -1008,9 +1554,10 @@ impl eframe::App for TrackerApp {
         self.draw(ui);
         #[cfg(all(feature = "shots", not(target_arch = "wasm32")))]
         if let Some(shot) = &mut self.screenshot {
-            let ready = self.replay.is_some()
-                && (self.map_handle.is_some() || self.toast_message.is_some())
-                && self.atlas_handle.is_some();
+            let ready = self.atlas_handle.is_some()
+                && (self.replay.is_none()
+                    || self.map_handle.is_some()
+                    || self.toast_message.is_some());
             shot.tick(ui.ctx(), ready);
         }
     }

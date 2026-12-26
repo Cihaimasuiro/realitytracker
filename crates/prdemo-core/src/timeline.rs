@@ -1,10 +1,12 @@
 //! Single-pass `.PRdemo` replay indexing, periodic keyframe snapshots, O(1) seeking, and playback cursor.
 
+use std::collections::BTreeMap;
+
 use crate::catalog::{is_climbing_vehicle, is_flying_vehicle, is_uav_vehicle, resolve_kit_icon};
 use crate::diagnostics::{Diagnostic, ParseReport};
 use crate::events::{
-    ChatEvent, EventIndex, FlagCaptureEvent, FobEvent, KillEvent, KitAllocationEvent, ReviveEvent,
-    VehicleDestroyedEvent,
+    ChatEvent, EventIndex, FlagCaptureEvent, FobEvent, KillEvent, KitAllocationEvent,
+    ProjectileTrack, ReviveEvent, ScoreboardRow, VehicleDestroyedEvent,
 };
 use crate::protocol::{
     decode_team_squad, slice_frames, ChatChannel, DodPolygon, FrameRef, Opcode, PlayerUpdateFlags,
@@ -92,6 +94,7 @@ impl Replay {
         tick_to_time.push(0.0);
 
         let mut keyframes: Vec<Keyframe> = Vec::new();
+        let mut active_proj_tracks: BTreeMap<u16, usize> = BTreeMap::new();
         let mut current_tick: usize = 0;
         let mut total_delta_steps: u64 = 0;
 
@@ -143,6 +146,7 @@ impl Replay {
                         current_tick,
                         details.demo_time_per_tick,
                         Some(&mut events),
+                        Some(&mut active_proj_tracks),
                         Some(&mut report),
                     ) {
                         report.warnings.push(Diagnostic::MalformedFrame {
@@ -155,6 +159,13 @@ impl Replay {
                 None => {
                     report.record_unknown_opcode(frame.opcode);
                 }
+            }
+        }
+
+        // Close out any projectiles still in-flight at end of recording.
+        for track_idx in active_proj_tracks.into_values() {
+            if let Some(tr) = events.projectile_tracks.get_mut(track_idx) {
+                tr.end_tick = current_tick;
             }
         }
 
@@ -197,6 +208,12 @@ impl Replay {
         self.tick_to_time[tick.min(self.tick_to_time.len() - 1)]
     }
 
+    /// Formatted `HH:MM:SS` elapsed match clock from match start (`00:00:00`).
+    #[must_use]
+    pub fn elapsed_clock_at_tick(&self, tick: usize) -> String {
+        format_hms_padded(self.elapsed_at_tick(tick))
+    }
+
     /// Remaining match countdown seconds at `tick` (`round_length + briefing_time - elapsed`).
     #[must_use]
     pub fn countdown_seconds_at_tick(&self, tick: usize) -> f32 {
@@ -208,6 +225,164 @@ impl Replay {
     #[must_use]
     pub fn countdown_clock_at_tick(&self, tick: usize) -> String {
         format_hms(self.countdown_seconds_at_tick(tick))
+    }
+
+    /// Approximate ticks corresponding to `seconds` of match time (for `-5s` replay jumps, trails, linger).
+    #[must_use]
+    pub fn seconds_to_ticks(&self, seconds: f32) -> usize {
+        let tpt = self.details.demo_time_per_tick.max(0.05);
+        (seconds / tpt).round().max(1.0) as usize
+    }
+
+    /// Samples a chronological movement breadcrumb trail for a player up to `end_tick`.
+    /// Uses O(1) keyframe seek + bounded stepping so it requires zero precomputed trail RAM.
+    #[must_use]
+    pub fn sample_player_trail(
+        &self,
+        player_id: u8,
+        end_tick: usize,
+        window_ticks: usize,
+        current_life_only: bool,
+    ) -> Vec<(usize, Vec3i16)> {
+        let max_tick = self.tick_count();
+        if max_tick == 0 || end_tick == 0 {
+            return Vec::new();
+        }
+        let end = end_tick.min(max_tick);
+        let start = if window_ticks == 0 {
+            1
+        } else {
+            end.saturating_sub(window_ticks).max(1)
+        };
+        let span = end.saturating_sub(start).max(1);
+        let stride = (span / 200).max(1);
+
+        let (mut tick, mut state) = self.nearest_keyframe(start);
+        while tick < start {
+            self.apply_tick_frames(tick, &mut state);
+            tick += 1;
+        }
+
+        let mut pts: Vec<(usize, Vec3i16)> = Vec::with_capacity(span.min(220));
+        let mut was_alive = state.players.get(&player_id).is_some_and(|p| p.is_alive);
+
+        loop {
+            if let Some(p) = state.players.get(&player_id) {
+                if current_life_only && p.is_alive && !was_alive {
+                    pts.clear();
+                }
+                was_alive = p.is_alive;
+                if p.has_pos && (tick == end || (tick - start).is_multiple_of(stride)) {
+                    let should_push = pts.last().is_none_or(|&(_, prev)| {
+                        (i32::from(prev.x) - i32::from(p.pos.x)).abs()
+                            + (i32::from(prev.z) - i32::from(p.pos.z)).abs()
+                            >= 2
+                    });
+                    if should_push || tick == end {
+                        pts.push((tick, p.pos));
+                    }
+                }
+            }
+            if tick >= end {
+                break;
+            }
+            self.apply_tick_frames(tick, &mut state);
+            tick += 1;
+        }
+        pts
+    }
+
+    /// Samples a chronological movement breadcrumb trail for a vehicle up to `end_tick`.
+    #[must_use]
+    pub fn sample_vehicle_trail(
+        &self,
+        vehicle_id: i16,
+        end_tick: usize,
+        window_ticks: usize,
+    ) -> Vec<(usize, Vec3i16)> {
+        let max_tick = self.tick_count();
+        if max_tick == 0 || end_tick == 0 {
+            return Vec::new();
+        }
+        let end = end_tick.min(max_tick);
+        let start = if window_ticks == 0 {
+            1
+        } else {
+            end.saturating_sub(window_ticks).max(1)
+        };
+        let span = end.saturating_sub(start).max(1);
+        let stride = (span / 200).max(1);
+
+        let (mut tick, mut state) = self.nearest_keyframe(start);
+        while tick < start {
+            self.apply_tick_frames(tick, &mut state);
+            tick += 1;
+        }
+
+        let mut pts: Vec<(usize, Vec3i16)> = Vec::with_capacity(span.min(220));
+        loop {
+            if let Some(v) = state.vehicles.get(&vehicle_id) {
+                if v.has_pos && (tick == end || (tick - start).is_multiple_of(stride)) {
+                    let should_push = pts.last().is_none_or(|&(_, prev)| {
+                        (i32::from(prev.x) - i32::from(v.pos.x)).abs()
+                            + (i32::from(prev.z) - i32::from(v.pos.z)).abs()
+                            >= 3
+                    });
+                    if should_push || tick == end {
+                        pts.push((tick, v.pos));
+                    }
+                }
+            }
+            if tick >= end {
+                break;
+            }
+            self.apply_tick_frames(tick, &mut state);
+            tick += 1;
+        }
+        pts
+    }
+
+    /// Builds a complete match scoreboard snapshot at `tick` (with per-player revives & TKs).
+    #[must_use]
+    pub fn scoreboard_at_tick(&self, tick: usize, state: &WorldState) -> Vec<ScoreboardRow> {
+        let mut rev_counts: BTreeMap<u8, u32> = BTreeMap::new();
+        for r in self.events.revives_up_to(tick) {
+            *rev_counts.entry(r.medic_id).or_insert(0) += 1;
+        }
+        let mut tk_counts: BTreeMap<u8, u32> = BTreeMap::new();
+        for k in self.events.kills_up_to(tick) {
+            if k.is_teamkill && !k.is_suicide() {
+                *tk_counts.entry(k.attacker_id).or_insert(0) += 1;
+            }
+        }
+        let mut rows: Vec<ScoreboardRow> = state
+            .players
+            .values()
+            .filter(|p| p.team != Team::Neutral)
+            .map(|p| ScoreboardRow {
+                player_id: p.id,
+                name: p.name.clone(),
+                team: p.team,
+                squad: p.squad,
+                is_squad_leader: p.is_squad_leader,
+                is_alive: p.is_alive,
+                kit: p.kit.clone(),
+                kills: p.kills,
+                deaths: p.deaths,
+                revives: rev_counts.get(&p.id).copied().unwrap_or(0),
+                teamkills: tk_counts.get(&p.id).copied().unwrap_or(0),
+                score: p.score,
+                ping: p.ping,
+            })
+            .collect();
+        rows.sort_by(|a, b| {
+            b.kills
+                .cmp(&a.kills)
+                .then(b.revives.cmp(&a.revives))
+                .then(a.deaths.cmp(&b.deaths))
+                .then(a.name.cmp(&b.name))
+        });
+        rows
     }
 
     /// Resolves a legacy `&t=H:MM:SS` countdown timestamp to the corresponding tick index.
@@ -330,6 +505,7 @@ impl Replay {
                             self.details.demo_time_per_tick,
                             None,
                             None,
+                            None,
                         );
                     }
                 }
@@ -434,6 +610,16 @@ pub fn format_hms(seconds: f32) -> String {
     format!("{hour}:{min:02}:{sec:02}")
 }
 
+/// Formats seconds as zero-padded `HH:MM:SS` for unified BF5/BF6 elapsed match clocks.
+#[must_use]
+pub fn format_hms_padded(seconds: f32) -> String {
+    let total = seconds.max(0.0).floor() as u64;
+    let sec = total % 60;
+    let min = (total / 60) % 60;
+    let hour = total / 3600;
+    format!("{hour:02}:{min:02}:{sec:02}")
+}
+
 /// Parses `"H:MM:SS"` / `"HH:MM:SS"` into total seconds (matches legacy `getTimeInSecondsFromString`).
 #[must_use]
 pub fn parse_hms_seconds(s: &str) -> Option<u32> {
@@ -471,6 +657,7 @@ fn parse_dod_list(payload: &[u8], out: &mut Vec<DodPolygon>) -> Result<(), Parse
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_state_frame(
     opcode: Opcode,
     payload: &[u8],
@@ -478,6 +665,7 @@ fn apply_state_frame(
     current_tick: usize,
     demo_time_per_tick: f32,
     mut events: Option<&mut EventIndex>,
+    mut active_proj_tracks: Option<&mut BTreeMap<u16, usize>>,
     mut report: Option<&mut ParseReport>,
 ) -> Result<(), ParseError> {
     let mut r = ByteReader::new(payload);
@@ -927,10 +1115,55 @@ fn apply_state_frame(
             let template = r.read_cstr()?;
             let yaw = r.read_i16()?;
             let pos = Vec3i16::new(r.read_i16()?, r.read_i16()?, r.read_i16()?);
-            let team = state
-                .players
-                .get(&player_id)
-                .map_or(Team::Opfor, |p| p.team);
+            let (team, owner_name, owner_from_wire) = if let Some(p) = state.players.get(&player_id)
+            {
+                (p.team, p.name.clone(), true)
+            } else {
+                // Fallback: infer nearest live player or crewed vehicle within 40m of launch origin
+                let mut best_d2: i64 = 40 * 40;
+                let mut inferred_name = String::new();
+                let mut inferred_team = Team::Opfor;
+                for p in state.players.values() {
+                    if !p.has_pos || !p.is_alive {
+                        continue;
+                    }
+                    let dx = i64::from(p.pos.x) - i64::from(pos.x);
+                    let dz = i64::from(p.pos.z) - i64::from(pos.z);
+                    let d2 = dx * dx + dz * dz;
+                    if d2 <= best_d2 {
+                        best_d2 = d2;
+                        inferred_name = p.name.clone();
+                        inferred_team = p.team;
+                    }
+                }
+                (inferred_team, inferred_name, false)
+            };
+
+            if let (Some(ev), Some(active)) = (events, active_proj_tracks) {
+                if let Some(prev_idx) = active.remove(&id) {
+                    if let Some(tr) = ev.projectile_tracks.get_mut(prev_idx) {
+                        tr.end_tick = current_tick;
+                    }
+                }
+                let track_id = ev.projectile_tracks.len();
+                ev.projectile_tracks.push(ProjectileTrack {
+                    track_id,
+                    wire_id: id,
+                    spawn_tick: current_tick,
+                    end_tick: current_tick,
+                    owner_player_id: player_id,
+                    owner_name,
+                    owner_from_wire,
+                    team,
+                    proj_type,
+                    template: template.clone(),
+                    spawn_pos: pos,
+                    last_yaw: yaw,
+                    samples: vec![(current_tick, pos)],
+                });
+                active.insert(id, track_id);
+            }
+
             state.projectiles.insert(
                 id,
                 ProjectileState {
@@ -966,11 +1199,32 @@ fn apply_state_frame(
                     proj.yaw = yaw;
                     proj.pos = pos;
                 }
+                if let (Some(ev), Some(active)) =
+                    (events.as_deref_mut(), active_proj_tracks.as_deref_mut())
+                {
+                    if let Some(&track_idx) = active.get(&id) {
+                        if let Some(tr) = ev.projectile_tracks.get_mut(track_idx) {
+                            tr.end_tick = current_tick;
+                            tr.last_yaw = yaw;
+                            let moved = tr.samples.last().is_none_or(|&(_, prev)| prev != pos);
+                            if moved {
+                                tr.samples.push((current_tick, pos));
+                            }
+                        }
+                    }
+                }
             }
         }
         Opcode::ProjRemove => {
             let id = r.read_u16()?;
             state.projectiles.remove(&id);
+            if let (Some(ev), Some(active)) = (events, active_proj_tracks) {
+                if let Some(track_idx) = active.remove(&id) {
+                    if let Some(tr) = ev.projectile_tracks.get_mut(track_idx) {
+                        tr.end_tick = current_tick;
+                    }
+                }
+            }
         }
         Opcode::SquadName => {
             while !r.is_empty() {

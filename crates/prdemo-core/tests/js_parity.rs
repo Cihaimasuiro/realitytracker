@@ -12,9 +12,10 @@ use flate2::write::{GzEncoder, ZlibEncoder};
 use flate2::Compression;
 use prdemo_core::catalog::{PR_V19_MAPS, VEHICLE_FALLBACKS};
 use prdemo_core::{
-    format_hms, lerp_angle_deg, lookup_map_size_km, lookup_vehicle_fallback, parse_hms_seconds,
-    resolve_kit_icon, world_to_uv, ChatChannel, CompressionKind, Diagnostic, Opcode,
-    PlayerUpdateFlags, ProjectileType, Replay, SlOrderType, Team, ICON_FALLBACK_MINI_STW_MG,
+    format_hms, format_hms_padded, lerp_angle_deg, lookup_map_size_km, lookup_vehicle_fallback,
+    parse_hms_seconds, resolve_kit_icon, world_bearing_deg, world_distance_2d, world_to_pr_grid,
+    world_to_uv, ChatChannel, CompressionKind, Diagnostic, Opcode, PlayerUpdateFlags,
+    ProjectileType, Replay, SlOrderType, Team, ICON_FALLBACK_MINI_STW_MG,
 };
 use serde::Deserialize;
 
@@ -1000,4 +1001,71 @@ fn benchmark_parse_seek_and_memory_footprint() {
             "seek p50 exceeded 10ms on {rel}: {p50_us:.1}us"
         );
     }
+}
+
+#[test]
+fn v21_combat_forensics_grid_projectiles_trails_and_scoreboard() {
+    // 1. Exact PR grid/keypad conversion & bearing math
+    assert_eq!(world_to_pr_grid(0.0, 0.0, 2.0).as_deref(), Some("G7-kp5"));
+    assert_eq!(world_to_pr_grid(0.0, 0.0, 4.0).as_deref(), Some("G7-kp5"));
+    assert!(world_to_pr_grid(-2040.0, 2040.0, 4.0).is_none()); // unlabelled margin
+    assert!((world_bearing_deg(0.0, 0.0, 0.0, 100.0) - 0.0).abs() < 0.1);
+    assert!((world_bearing_deg(0.0, 0.0, 100.0, 0.0) - 90.0).abs() < 0.1);
+    assert!((world_bearing_deg(0.0, 0.0, 0.0, -100.0) - 180.0).abs() < 0.1);
+    assert!((world_bearing_deg(0.0, 0.0, -100.0, 0.0) - 270.0).abs() < 0.1);
+    assert!((world_distance_2d(0.0, 0.0, 300.0, 400.0) - 500.0).abs() < 0.01);
+    assert_eq!(format_hms_padded(462.0), "00:07:42");
+
+    // 2. Real replay projectile tracks, combat profile, trails & scoreboard on kashan_desert
+    let raw = fs::read(
+        repo_root().join("examples/tracker_2021_06_24_14_37_43_kashan_desert_gpm_cq_128.PRdemo"),
+    )
+    .expect("read kashan demo");
+    let replay = Replay::parse(&raw).expect("parse kashan");
+
+    assert!(
+        !replay.events.projectile_tracks.is_empty(),
+        "expected tracked projectiles on kashan_desert"
+    );
+    let wire_attributed = replay
+        .events
+        .projectile_tracks
+        .iter()
+        .filter(|tr| tr.owner_from_wire)
+        .count();
+    assert!(
+        wire_attributed > 0,
+        "Protocol v3 PROJ_ADD (0x91) must resolve wire player_id owners directly"
+    );
+
+    // Post-impact linger query returns active + recently impacted tracks
+    let sample_tr = &replay.events.projectile_tracks[0];
+    let linger_vis = replay
+        .events
+        .visible_projectiles(sample_tr.end_tick + 2, 10);
+    assert!(
+        linger_vis.iter().any(|t| t.track_id == sample_tr.track_id),
+        "projectile must remain inspectable during post-impact linger window"
+    );
+
+    // Combat profile + movement trail + scoreboard
+    let mid_tick = replay.tick_count() / 2;
+    let mid_state = replay.state_at_tick(mid_tick);
+    let sb = replay.scoreboard_at_tick(mid_tick, &mid_state);
+    assert!(!sb.is_empty(), "scoreboard must populate players");
+
+    let first_kill = replay.events.kills.first().expect("kills exist");
+    let prof = replay
+        .events
+        .player_combat_profile(first_kill.attacker_id, None);
+    assert!(
+        !prof.kill_event_indices.is_empty(),
+        "player combat profile must index player's kills/deaths"
+    );
+
+    let trail = replay.sample_player_trail(first_kill.attacker_id, first_kill.tick, 120, false);
+    assert!(
+        !trail.is_empty(),
+        "player movement trail should sample coordinates"
+    );
 }
