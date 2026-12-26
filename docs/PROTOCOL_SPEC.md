@@ -306,3 +306,4 @@ Preserved verbatim from `js/loading.js` and `js/helperfunctions.js` (`copyTracke
 7. `CHATCHANNELS[0x35]` mislabeled `"Server Team1 Message"` instead of Team 2.
 8. `atlas.js` crops `atlas.png` to `height = 33`, clipping `64 × 64` `mini_shp_ssac`.
 9. `checkIfGZAndInflate` only recognizes `0x78 0x9C` instead of all valid zlib/gzip headers.
+10. `parser.js` calls `saveState()` before `Tick_Current++`, causing `goTo(t)` for `t >= 100` to land 1 tick ahead (`t + 1`) of sequential playback (`Update()`).

@@ -1,0 +1,15 @@
+[package]
+name = "prdemo-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Pure-Rust Project Reality: BF2 .PRdemo binary replay parser, state machine, keyframe index, and event engine"
+
+[dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+thiserror = "2"
+
+[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
