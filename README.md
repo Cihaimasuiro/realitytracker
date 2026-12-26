@@ -1,81 +1,75 @@
-[Click for Example](https://yossizap.github.io/realitytracker/?demo=examples/tracker_2018_04_05_20_49_09_black_gold_gpm_cq_64.PRdemo)
+# Reality Tracker — PR:BF2 Replay Viewer
 
+A fast, pure-Rust rewrite of [yossizap/realitytracker](https://github.com/yossizap/realitytracker) with a modern **BF5 / BF6 dark tactical HUD** for viewing Project Reality: BF2 `.PRdemo` match recordings across **Desktop (Windows / macOS / Linux)**, **Android (`arm64-v8a`)**, and **Web / iOS Offline PWA (WASM)**.
 
-# Reality Tracker
-This project provides an easy way to view game recordings created by the realitytracker.py script. The goal is to provide as much data as possible to analyse matches for learning and administration without launching the game to use DICE's Battlerecoder.
+## Highlights
 
-It was originally a [C# project](https://www.youtube.com/watch?v=IqPZUMPv2ss&feature=youtu.be&t=447) that automatically uploaded server recordings to youtube but it was decided to make it a portable web application.
+- **Pure-Rust `.PRdemo` Engine (`prdemo-core`):** Bounds-checked binary Protocol v3 parser (supporting PR v1.9.0.x & legacy recordings), graceful truncated-EOF recovery, periodic keyframe snapshots for `< 1 ms` random scrubbing across 2-hour 100-player matches, and smooth 60 FPS position/yaw interpolation.
+- **PR:BF2 v1.9.0.1 HD Assets (`prdemo-assets`):** 643-sprite HD atlas (`data/atlas_hd.png`) with 32 HD faction flags, 208 vehicle HUD silhouettes, all 85 v1.9.0.1 map world sizes, newly mapped combat deployables (TOW, MILAN, Kornet, HJ-8, Spike, HMG/AGL tripods), and lazy single-map WebP loading (`35.5 MB` total for all 85 maps).
+- **Responsive BF5 / BF6 Tactical HUD (`prdemo-app`):**
+  - **Desktop (`>= 720 pt`):** Top faction scoreboard with flags/tickets/clock, full-bleed hardware-accelerated map canvas, docked collapsible right inspector (`SQUADS` / `FEED` / `ASSETS` / `LAYERS`), clickable kill/event jump-to-timestamp, 1-click Follow Camera, squad hotkeys (`1–9` BLUFOR, `Shift+1–9` OPFOR), and cinematic timeline scrubber with event ticks.
+  - **Mobile & Touch (`< 720 pt`):** 2-finger pinch-to-zoom, 1-finger pan with tap-vs-drag protection, compact top ticket pill, thumb-friendly bottom playback dock strictly clearing Android/iOS `SafeInsets`, and 100% opaque `#080B0E` slide-up bottom sheet.
+- **Direct `.PRdemo` Opening Everywhere:**
+  - **Desktop:** Double-click `.PRdemo` files, drag-and-drop onto the window, CLI (`realitytracker match.PRdemo`), or fetch HTTP(S) URLs directly (no browser CORS limits).
+  - **Android:** Storage Access Framework file picker (`OPEN`) + tap `.PRdemo` files directly from Files / Downloads / Discord / WhatsApp (`ACTION_VIEW`).
+  - **Web / iOS PWA:** Supports `?demo=<url>&t=H:MM:SS&cx=&cy=&czoom=` deep links, local file picker, drag-and-drop, and Safari **Add to Home Screen** offline caching.
 
-### See realitytracker in action
-You can play a live match from the project reality tournament [here](https://tournament.realitymod.com/prt_mods/tracker/?demo=files/c13_b9.PRdemo#185). For more you can visit public server's websites or PRT's [replay archive](https://tournament.realitymod.com/showthread.php?p=375923).
+## Installation
 
-### Usage
-- Clone the tracker or use the [github pages](https://yossizap.github.io/realitytracker/) hosted master branch version
-- Load one of the example .PRdemo files from `examples/`
-- Click the stack icon on the right to toggle options
-- Click on the running man in the play bar to set the speed
-- Press 1-9 to select blufor squads and SHIFT+1-9 for opfor
-- Click on vehicles/players icons for more information
-- You can select an entire squad by clicking on it's name
-- Squad leaders have a white circle around them
-- Click on the `menus` button to open misc menus
+Download installers from the **Releases** page:
 
-### Features
-- Recording rewind and speed slider
-- Interactive map
-- Toggleable display options
-- Squad coloring
-- Bookmark interface
-- Player and asset FOV marking
-- Player and vehicle kill feed menus
-- 60FPS support
-- Draggable and toggleable menus
-- Ticket and time count
-- Live kill indication
-- Command markers
-- Accessible parse file format - can be used by any application from statistics to displaying the match in a rotating heightmap
+| Platform | Recommended Offline Installer (All 85 Maps Included) | Portable / Alternative |
+| --- | --- | --- |
+| **Windows (`x86_64`)** | `realitytracker-<ver>-windows-x86_64-setup.exe` (wizard, per-user default) or `.msi` (Program Files) | `realitytracker-windows-x86_64-portable.zip` + `pr-tracker-maps-pack.zip` |
+| **macOS (`arm64` / `x86_64`)** | `realitytracker-<ver>-macos-arm64.dmg` (Apple Silicon) or `-x86_64.dmg` (Intel) | `realitytracker-macos-*-portable.zip` + `pr-tracker-maps-pack.zip` |
+| **Linux (`x86_64`)** | `.AppImage` (universal), `.deb` (Ubuntu/Debian), `.rpm` (Fedora/RHEL), `.pkg.tar.zst` (Arch) | `realitytracker-linux-x86_64-portable.tar.gz` + `pr-tracker-maps-pack.zip` |
+| **Android (`arm64-v8a`)** | `realitytracker-<ver>-android-arm64.apk` (16 KB page-aligned offline APK) | Override individual maps in `Android/data/org.realitytracker.app/files/packed_maps/` |
+| **Web / iOS** | Hosted GitHub Pages PWA (Safari → **Share → Add to Home Screen**) | `realitytracker-web-pwa.zip` + `pr-tracker-maps-pack.zip` |
 
-### TODO
-- Networking for real time match streaming
-- Administration interface for streamed matches
-- UI and UX upgrades
-- Better documentation
-- Add any data that can be extracted from the game that is useful for the viewer
+> **First-Launch Notes (Unsigned Desktop Builds):**
+> - **Windows:** SmartScreen may prompt once — click **More info** → **Run anyway**.
+> - **macOS:** Right-click **RealityTracker.app** → **Open**, or run `xattr -cr /Applications/RealityTracker.app`.
 
-### Tracker protocol
-See [this spreadsheet](https://docs.google.com/spreadsheets/d/1ArciEg1rkG_MHzSYWphje1s071a6kD2ojuD58nVmwAE/edit#gid=0) for the full protocol documentation. The protocol uses a very minimal implementation because the server side code has to run in the game's mainloop and it's intended to work over bad network.
+### Map Override Priority
 
-In each configured game tick interval the tracker sends a single packet/writes to the .PRdemo file with different types of updates. The parser parses the headers of each update and then it's content based on the 'message type' opcodes. Each 'message' is internally cached. For example, if the parser finds MESSAGETYPE_PLAYER_UPDATE(0x10) it will start parsing the following strucutre(you can find it in the PLAYER_UPDATE sheet)
+Per-map user overrides always take precedence over bundled maps:
+1. `--maps-dir <dir>` CLI flag or `PR_MAPS_DIR` environment variable
+2. OS user data folder:
+   - Windows: `%APPDATA%\realitytracker\packed_maps\`
+   - macOS: `~/Library/Application Support/realitytracker/packed_maps/`
+   - Linux: `~/.local/share/realitytracker/packed_maps/`
+   - Android: `Android/data/org.realitytracker.app/files/packed_maps/`
+3. Bundled installation maps (`<exe_dir>/packed_maps`, `RealityTracker.app/Contents/Resources/packed_maps`, `/usr/share/realitytracker/packed_maps`, or APK `assets/`).
 
-| Description                                | Type                    | Length          |
-|--------------------------------------------|-------------------------|-----------------|
-| Update flags                               | PlayerUpdate Flags Enum | 2               |
-| Player ID                                  | Unsigned Byte           | 1               |
-| Team                                       | Byte                    | 1               |
-| Squad / isSquadLeader                      | Byte                    | 1               |
-| VehicleID                                  | int16                   | 2               |
-| Vehicle Seat Name                          | String                  | Null terminated |
-| Vehicle Seat number (Only [0-2] )          | Byte                    | 1               |
-| Health                                     | Byte                    | 1               |
-| Score                                      | int16                   | 2               |
-| Teamwork Score                             | int16                   | 2               |
-| Kills                                      | int16                   | 2               |
-| Deaths                                     | int16                   | 2               |
-| Ping                                       | int16                   | 2               |
-| isAlive                                    | bool                    | 1               |
-| isJoining (True until player first spawns) | bool                    | 1               |
-| Position X,Y,Z                             | 3x int16                | 6               |
-| Yaw rotation in Degrees [-179,180]         | int16                   | 2               |
-| Kit name                                   | String                  | Null terminated |
+## Building From Source
 
-The update flags uses an enum with bitmasks to mark which fields changed so the parser will only look for those. In addition to that only players that had changes in cached fields will have their updates sent in the first place. 
+```bash
+# Run tests (pure Rust — zero Node.js required)
+cargo test --workspace
 
-The relevant code is in [js/parser.js](https://github.com/yossizap/realitytracker/blob/master/js/parser.js) and [js/protocol.js](https://github.com/yossizap/realitytracker/blob/master/js/protocol.js). For the server's side see realitytracker.py.
+# Run desktop viewer
+cargo run --release -p prdemo-app -- examples/tracker_2021_06_24_14_37_43_kashan_desert_gpm_cq_128.PRdemo
 
-### Repository structure
-- `Maps/` - Map images taken from the game's files
-- `Graphics/UI/` - Custom icons
-- `examples/` - .PRdemo files for testing
-- `js/` - Project sources
-- `atlas.png` - In game asset, flag and marker icons
-- `data.json` - Generated JSON of kit, vehicle and atlas data
+# Build WASM PWA (requires trunk + wasm32-unknown-unknown target)
+cd web && trunk build --release
+
+# Regenerate HD atlas + WebP map pack from a local PR:BF2 install (read-only)
+cargo run --release -p extract-tracker-assets -- --pr-dir "<path-to-PR-BF2>" --webp-quality 68
+```
+
+## Workspace Structure
+
+- `crates/prdemo-core` — Zero-UI binary `.PRdemo` parser, keyframe snapshot index, interpolation, and event search engine.
+- `crates/prdemo-assets` — Embedded HD sprite atlas/manifest catalog and lazy single-map WebP/PNG loader.
+- `crates/prdemo-app` — Responsive BF5/BF6 `egui`/`eframe` viewer for Desktop and Web/WASM.
+- `crates/prdemo-android` + `android/` — Android `arm64-v8a` `NativeActivity` entry point, SAF picker, `ACTION_VIEW` receiver, and 16 KB page-aligned Gradle project.
+- `tools/extract-tracker-assets` — Repeatable read-only PR:BF2 asset extractor (`--pr-dir` / `PR_DIR`).
+- `packaging/` — Windows Inno Setup & WiX v5, Linux `.desktop` / MIME XML / `nfpm.yaml` / `AppRun`.
+- `web/` — Trunk WASM PWA shell and Service Worker.
+- `docs/` — [PROTOCOL_SPEC.md](docs/PROTOCOL_SPEC.md), [LOCAL_GAMEFILES_AUDIT.md](docs/LOCAL_GAMEFILES_AUDIT.md), [REWRITE_PLAN.md](docs/REWRITE_PLAN.md).
+
+## License & Attribution
+
+Licensed under **GPL-3.0-only** — see [LICENSE](LICENSE).
+
+Originally created by **Yossi Zap** ([yossizap/realitytracker](https://github.com/yossizap/realitytracker)) with PR v1.9 data updates by **Mats391** and contributions from the Project Reality community.

@@ -1,0 +1,48 @@
+name: realitytracker
+arch: amd64
+platform: linux
+version: "${VERSION}"
+section: games
+priority: optional
+maintainer: "Reality Tracker Contributors <https://github.com/yossizap/realitytracker>"
+description: |
+  Reality Tracker — PR:BF2 Replay Viewer
+  Fast pure-Rust BF5/BF6 tactical replay viewer for Project Reality: BF2 (.PRdemo).
+  Bundles all 85 WebP PR:BF2 v1.9.0.1 minimaps ready offline on first launch.
+homepage: https://github.com/yossizap/realitytracker
+license: GPL-3.0-only
+contents:
+  - src: target/x86_64-unknown-linux-gnu/release/realitytracker
+    dst: /usr/bin/realitytracker
+    file_info:
+      mode: 0755
+  - src: packaging/linux/realitytracker.desktop
+    dst: /usr/share/applications/realitytracker.desktop
+    file_info:
+      mode: 0644
+  - src: packaging/linux/realitytracker-mime.xml
+    dst: /usr/share/mime/packages/realitytracker.xml
+    file_info:
+      mode: 0644
+  - src: web/icon-512.png
+    dst: /usr/share/icons/hicolor/512x512/apps/realitytracker.png
+    file_info:
+      mode: 0644
+  - src: crates/prdemo-app/assets/icon.png
+    dst: /usr/share/icons/hicolor/128x128/apps/realitytracker.png
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/licenses/realitytracker/LICENSE
+    file_info:
+      mode: 0644
+  - src: packed_maps/*.webp
+    dst: /usr/share/realitytracker/packed_maps/
+    file_info:
+      mode: 0644
+  - src: packed_maps/manifest.json
+    dst: /usr/share/realitytracker/packed_maps/manifest.json
+    file_info:
+      mode: 0644
+archlinux:
+  packager: "Reality Tracker CI"

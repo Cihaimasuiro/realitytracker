@@ -85,19 +85,44 @@ pub struct TrackerApp {
     pub last_detail_card_rect: Option<Rect>,
     pub last_first_feed_row_rect: Option<Rect>,
 
+    #[cfg(target_os = "android")]
+    android_open_picker: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+
     #[cfg(all(feature = "shots", not(target_arch = "wasm32")))]
     screenshot: Option<ScreenshotCapture>,
 }
 
 impl TrackerApp {
     pub fn new(cc: &eframe::CreationContext<'_>, args: LaunchArgs) -> Result<Self, StartError> {
+        let loader = AsyncLoader::new(args.maps_dir.clone());
+        Self::new_with_loader(cc, args, loader)
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn with_android_hooks(
+        cc: &eframe::CreationContext<'_>,
+        args: LaunchArgs,
+        map_loader: std::sync::Arc<dyn prdemo_assets::MapLoader>,
+        open_picker: std::sync::Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<Self, StartError> {
+        let loader = AsyncLoader::with_map_loader(map_loader);
+        let mut app = Self::new_with_loader(cc, args, loader)?;
+        app.android_open_picker = Some(open_picker);
+        Ok(app)
+    }
+
+    fn new_with_loader(
+        cc: &eframe::CreationContext<'_>,
+        args: LaunchArgs,
+        loader: AsyncLoader,
+    ) -> Result<Self, StartError> {
         theme::install(&cc.egui_ctx);
         let layers: LayerSettings = cc
             .storage
             .and_then(|s| eframe::get_value(s, STORAGE_LAYERS_KEY))
             .unwrap_or_default();
 
-        let mut app = Self::build_inner(args, layers)?;
+        let mut app = Self::build_inner(args, layers, loader)?;
         app.upload_atlas(&cc.egui_ctx);
 
         // Kick off initial replay load if requested via CLI or URL query parameter.
@@ -109,12 +134,16 @@ impl TrackerApp {
 
     /// Creates a headless instance with no GPU renderer (used by `tests/ui.rs`).
     pub fn headless(args: LaunchArgs) -> Result<Self, StartError> {
-        Self::build_inner(args, LayerSettings::default())
+        let loader = AsyncLoader::new(args.maps_dir.clone());
+        Self::build_inner(args, LayerSettings::default(), loader)
     }
 
-    fn build_inner(args: LaunchArgs, layers: LayerSettings) -> Result<Self, StartError> {
+    fn build_inner(
+        args: LaunchArgs,
+        layers: LayerSettings,
+        loader: AsyncLoader,
+    ) -> Result<Self, StartError> {
         let catalog = AssetCatalog::load_embedded()?;
-        let loader = AsyncLoader::new(args.maps_dir.clone());
         let safe_insets = args.safe_insets.unwrap_or_default();
         let (mobile_sheet_open, active_tab) = match args.open_sheet_tab.as_deref() {
             Some("squads") => (true, InspectorTab::Squads),
@@ -170,6 +199,8 @@ impl TrackerApp {
             last_sheet_rect: None,
             last_detail_card_rect: None,
             last_first_feed_row_rect: None,
+            #[cfg(target_os = "android")]
+            android_open_picker: None,
             #[cfg(all(feature = "shots", not(target_arch = "wasm32")))]
             screenshot,
         })
@@ -177,6 +208,24 @@ impl TrackerApp {
 
     pub fn set_safe_insets(&mut self, insets: SafeInsets) {
         self.safe_insets = insets;
+    }
+
+    /// Parses raw `.PRdemo` bytes pushed from an external source (e.g., Android SAF / `ACTION_VIEW`).
+    pub fn load_demo_bytes(&mut self, source: String, bytes: Vec<u8>, ctx: &Context) {
+        self.loading_status = Some(format!("PARSING {source}..."));
+        self.error_banner = None;
+        self.loader
+            .load_demo_bytes(source, bytes, Some(ctx.clone()));
+    }
+
+    /// Re-uploads GPU textures cleanly after an Android OpenGL ES surface resume.
+    pub fn reload_active_textures(&mut self, ctx: &Context) {
+        self.atlas_handle = None;
+        self.upload_atlas(ctx);
+        if let Some(map_name) = self.active_map_name.clone() {
+            self.map_handle = None;
+            self.loader.load_map_async(map_name, Some(ctx.clone()));
+        }
     }
 
     pub fn replay(&self) -> Option<&Replay> {
@@ -545,7 +594,11 @@ impl TrackerApp {
         #[cfg(target_os = "android")]
         {
             let _ = ctx;
-            self.toast_message = Some(("Use Android file picker (Phase 3)".to_owned(), 3.0));
+            if let Some(cb) = &self.android_open_picker {
+                cb();
+            } else {
+                self.toast_message = Some(("Android file picker unavailable".to_owned(), 3.0));
+            }
         }
     }
 

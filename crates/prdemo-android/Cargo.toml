@@ -1,0 +1,23 @@
+[package]
+name = "prdemo-android"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Android NativeActivity entry point, AssetManager map loader, SAF picker, and SafeInsets bridge for Reality Tracker"
+publish = false
+
+[lib]
+name = "realitytracker"
+crate-type = ["cdylib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+android-activity = { version = "0.6", features = ["native-activity"] }
+eframe = { version = "0.38", default-features = false, features = [
+    "android-native-activity",
+    "glow",
+    "persistence",
+] }
+jni-sys = "0.4"
+prdemo-app = { path = "../prdemo-app" }
+prdemo-assets = { path = "../prdemo-assets" }

@@ -1,4 +1,5 @@
-//! On-demand lazy minimap image loaders for Native (layered filesystem) and WASM (async fetch).
+//! On-demand lazy minimap image loaders for Native (layered filesystem), Android (`MapLoader`),
+//! and WASM (async fetch).
 //!
 //! Only the single active replay's minimap is ever loaded into memory; callers drop the
 //! previous texture immediately when switching replays.
@@ -8,48 +9,105 @@ use crate::{decode_map_image, AssetError, RgbaTexture};
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs;
 #[cfg(not(target_arch = "wasm32"))]
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-/// Layered on-demand minimap loader for Native Desktop and Android filesystem cache.
+/// Abstraction for on-demand single-map loading (Desktop filesystem or Android AssetManager + overrides).
+#[cfg(not(target_arch = "wasm32"))]
+pub trait MapLoader: Send + Sync {
+    /// Loads and decodes ONLY the single requested map image on demand, returning `(texture, source_desc)`.
+    fn load_map(&self, map_name: &str) -> Result<(RgbaTexture, String), AssetError>;
+}
+
+/// Layered on-demand minimap loader for Native Desktop (Windows, macOS, Linux).
 ///
-/// Lookup priority:
-/// 1. User override directory (`--maps-dir` / `PR_MAPS_DIR`): `<map>.webp`, then `<map>.png`
-/// 2. Bundled/extracted `packed_maps/<map>.webp`
+/// Lookup priority (per-map; user overrides always beat bundled maps):
+/// 1. Explicit CLI `--maps-dir` / `PR_MAPS_DIR` env var (`<map>.webp`, `<map>.png`)
+/// 2. User OS app-data override dir (`%APPDATA%\realitytracker\packed_maps`,
+///    `~/Library/Application Support/realitytracker/packed_maps`, or
+///    `$XDG_DATA_HOME/realitytracker/packed_maps` / `~/.local/share/realitytracker/packed_maps`)
+/// 3. Bundled / installed map directories:
+///    - `<cwd>/packed_maps`
+///    - `<exe_dir>/packed_maps` (Windows installer / portable)
+///    - `<exe_dir>/../Resources/packed_maps` (macOS `RealityTracker.app`)
+///    - `$APPDIR/usr/share/realitytracker/packed_maps` (Linux AppImage)
+///    - `/usr/share/realitytracker/packed_maps` (Linux `.deb`/`.rpm`/`.pkg.tar.zst`)
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone)]
 pub struct LayeredMapLoader {
-    pub override_dir: Option<PathBuf>,
-    pub packed_dir: PathBuf,
+    /// Ordered list of map directories searched from highest priority (user override) to lowest (system bundle).
+    pub search_dirs: Vec<PathBuf>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl LayeredMapLoader {
     #[must_use]
     pub fn discover(override_dir: Option<PathBuf>) -> Self {
-        let env_override =
-            override_dir.or_else(|| std::env::var_os("PR_MAPS_DIR").map(PathBuf::from));
-        let base = detect_base_dir();
-        Self {
-            override_dir: env_override,
-            packed_dir: base.join("packed_maps"),
+        let mut dirs: Vec<PathBuf> = Vec::with_capacity(8);
+        let mut push_unique = |p: PathBuf| {
+            if !p.as_os_str().is_empty() && !dirs.contains(&p) {
+                dirs.push(p);
+            }
+        };
+
+        // 1. Explicit CLI `--maps-dir` or `PR_MAPS_DIR` environment variable
+        if let Some(dir) =
+            override_dir.or_else(|| std::env::var_os("PR_MAPS_DIR").map(PathBuf::from))
+        {
+            push_unique(dir);
         }
+
+        // 2. Per-user OS app-data override directory (always beats bundled maps)
+        if let Some(user_dir) = user_override_maps_dir() {
+            push_unique(user_dir);
+        }
+
+        // 3. Working directory (local dev / portable launch)
+        if let Ok(cwd) = std::env::current_dir() {
+            push_unique(cwd.join("packed_maps"));
+        }
+
+        // 4. Executable-relative locations (Windows portable/installer, macOS .app bundle)
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(exe_dir) = exe.parent() {
+                push_unique(exe_dir.join("packed_maps"));
+                // macOS `RealityTracker.app/Contents/MacOS/realitytracker` -> `../Resources/packed_maps`
+                if let Some(contents_dir) = exe_dir.parent() {
+                    push_unique(contents_dir.join("Resources").join("packed_maps"));
+                }
+            }
+        }
+
+        // 5. Linux AppImage `$APPDIR` and FHS `/usr/share/realitytracker/packed_maps`
+        if let Some(appdir) = std::env::var_os("APPDIR") {
+            push_unique(
+                PathBuf::from(appdir)
+                    .join("usr")
+                    .join("share")
+                    .join("realitytracker")
+                    .join("packed_maps"),
+            );
+        }
+        #[cfg(target_os = "linux")]
+        push_unique(PathBuf::from("/usr/share/realitytracker/packed_maps"));
+
+        Self { search_dirs: dirs }
     }
 
     /// Loads and decodes ONLY the single requested map image on demand.
-    pub fn load_map(&self, map_name: &str) -> Result<(RgbaTexture, PathBuf), AssetError> {
+    pub fn load_map_path(&self, map_name: &str) -> Result<(RgbaTexture, PathBuf), AssetError> {
         let lower = map_name.trim().to_ascii_lowercase();
-        let mut candidates = Vec::with_capacity(3);
-        if let Some(dir) = &self.override_dir {
-            candidates.push(dir.join(format!("{lower}.webp")));
-            candidates.push(dir.join(format!("{lower}.png")));
+        if !is_safe_map_name(&lower) {
+            return Err(AssetError::MapNotFound { map_name: lower });
         }
-        candidates.push(self.packed_dir.join(format!("{lower}.webp")));
 
-        for path in candidates {
-            if path.is_file() {
-                let bytes = fs::read(&path)?;
-                let tex = decode_map_image(&bytes)?;
-                return Ok((tex, path));
+        for dir in &self.search_dirs {
+            for ext in ["webp", "png"] {
+                let candidate = dir.join(format!("{lower}.{ext}"));
+                if candidate.is_file() {
+                    let bytes = fs::read(&candidate)?;
+                    let tex = decode_map_image(&bytes)?;
+                    return Ok((tex, candidate));
+                }
             }
         }
 
@@ -58,26 +116,66 @@ impl LayeredMapLoader {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn detect_base_dir() -> PathBuf {
-    if let Ok(cwd) = std::env::current_dir() {
-        if cwd.join("packed_maps").is_dir() {
-            return cwd;
-        }
+impl MapLoader for LayeredMapLoader {
+    fn load_map(&self, map_name: &str) -> Result<(RgbaTexture, String), AssetError> {
+        let (tex, path) = self.load_map_path(map_name)?;
+        Ok((tex, path.display().to_string()))
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            if dir.join("packed_maps").is_dir() {
-                return dir.to_path_buf();
-            }
-        }
+}
+
+/// Rejects path-traversal characters before probing filesystem/APK map paths.
+#[must_use]
+pub fn is_safe_map_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn user_override_maps_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        std::env::var_os("APPDATA")
+            .map(|p| PathBuf::from(p).join("realitytracker").join("packed_maps"))
     }
-    Path::new(".").to_path_buf()
+    #[cfg(target_os = "macos")]
+    {
+        std::env::var_os("HOME").map(|h| {
+            PathBuf::from(h)
+                .join("Library")
+                .join("Application Support")
+                .join("realitytracker")
+                .join("packed_maps")
+        })
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|s| !s.is_empty()) {
+            return Some(
+                PathBuf::from(xdg)
+                    .join("realitytracker")
+                    .join("packed_maps"),
+            );
+        }
+        std::env::var_os("HOME").map(|h| {
+            PathBuf::from(h)
+                .join(".local")
+                .join("share")
+                .join("realitytracker")
+                .join("packed_maps")
+        })
+    }
 }
 
 /// Async browser fetch loader for WASM PWA: fetches ONLY the active replay's WebP minimap.
 #[cfg(target_arch = "wasm32")]
 pub async fn fetch_map_image(map_name: &str) -> Result<RgbaTexture, AssetError> {
     let lower = map_name.trim().to_ascii_lowercase();
+    if !is_safe_map_name(&lower) {
+        return Err(AssetError::MapNotFound { map_name: lower });
+    }
     let webp_url = format!("./packed_maps/{lower}.webp");
     let bytes = fetch_bytes(&webp_url).await?;
     decode_map_image(&bytes)
@@ -114,4 +212,25 @@ pub async fn fetch_bytes(url: &str) -> Result<Vec<u8>, AssetError> {
     .map_err(|e| AssetError::Fetch(format!("await arrayBuffer: {e:?}")))?;
     let u8_array = js_sys::Uint8Array::new(&ab);
     Ok(u8_array.to_vec())
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safe_map_name_rejects_traversal() {
+        assert!(is_safe_map_name("kashan_desert"));
+        assert!(is_safe_map_name("muttrah_city_2"));
+        assert!(!is_safe_map_name("../secret"));
+        assert!(!is_safe_map_name("foo/bar"));
+        assert!(!is_safe_map_name(""));
+    }
+
+    #[test]
+    fn override_dir_takes_priority_over_bundled() {
+        let custom = PathBuf::from("custom_override_maps");
+        let loader = LayeredMapLoader::discover(Some(custom.clone()));
+        assert_eq!(loader.search_dirs.first(), Some(&custom));
+    }
 }

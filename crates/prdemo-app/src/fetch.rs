@@ -2,6 +2,8 @@
 //! and WASM async `fetch` + browser `<input type="file">`).
 
 use std::sync::mpsc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Arc;
 
 use prdemo_assets::RgbaTexture;
 use prdemo_core::Replay;
@@ -60,7 +62,7 @@ pub struct AsyncLoader {
     tx: mpsc::Sender<LoadEvent>,
     rx: mpsc::Receiver<LoadEvent>,
     #[cfg(not(target_arch = "wasm32"))]
-    map_loader: prdemo_assets::LayeredMapLoader,
+    map_loader: Arc<dyn prdemo_assets::MapLoader>,
 }
 
 impl AsyncLoader {
@@ -71,8 +73,15 @@ impl AsyncLoader {
             tx,
             rx,
             #[cfg(not(target_arch = "wasm32"))]
-            map_loader: prdemo_assets::LayeredMapLoader::discover(maps_dir),
+            map_loader: Arc::new(prdemo_assets::LayeredMapLoader::discover(maps_dir)),
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[must_use]
+    pub fn with_map_loader(map_loader: Arc<dyn prdemo_assets::MapLoader>) -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self { tx, rx, map_loader }
     }
 
     pub fn poll(&self) -> Vec<LoadEvent> {
@@ -198,13 +207,13 @@ impl AsyncLoader {
         let tx = self.tx.clone();
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let loader = self.map_loader.clone();
+            let loader = Arc::clone(&self.map_loader);
             std::thread::spawn(move || {
                 let ev = match loader.load_map(&map_name) {
-                    Ok((texture, path)) => LoadEvent::MapLoaded {
+                    Ok((texture, source)) => LoadEvent::MapLoaded {
                         map_name,
                         texture,
-                        source: path.display().to_string(),
+                        source,
                     },
                     Err(err) => LoadEvent::MapUnavailable {
                         map_name,
@@ -241,10 +250,7 @@ impl AsyncLoader {
     /// Synchronous map load helper for headless tests and screenshot capture.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn load_map_sync(&self, map_name: &str) -> Option<(RgbaTexture, String)> {
-        self.map_loader
-            .load_map(map_name)
-            .ok()
-            .map(|(t, p)| (t, p.display().to_string()))
+        self.map_loader.load_map(map_name).ok()
     }
 }
 

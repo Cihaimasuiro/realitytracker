@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Reality Tracker
+GenericName=PR:BF2 Replay Viewer
+Comment=BF5/BF6 tactical replay viewer for Project Reality: BF2 (.PRdemo)
+Exec=realitytracker %U
+Icon=realitytracker
+Terminal=false
+Categories=Game;Utility;
+MimeType=application/x-prdemo;
+Keywords=Project Reality;BF2;PRdemo;Replay;Tracker;
+StartupWMClass=realitytracker

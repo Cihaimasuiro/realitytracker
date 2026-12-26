@@ -34,6 +34,9 @@ ureq = { version = "2", default-features = false, features = ["tls"] }
 [target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))'.dependencies]
 rfd = "0.15"
 
+[build-dependencies]
+winresource = "0.1"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "0.38", default-features = false, features = ["wayland", "x11"] }
 

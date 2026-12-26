@@ -4,6 +4,7 @@ members = [
     "crates/prdemo-core",
     "crates/prdemo-assets",
     "crates/prdemo-app",
+    "crates/prdemo-android",
     "tools/extract-tracker-assets",
 ]
 

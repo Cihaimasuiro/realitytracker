@@ -3,6 +3,17 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[cfg(not(target_arch = "wasm32"))]
+fn load_window_icon() -> Option<eframe::egui::IconData> {
+    const ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
+    let tex = prdemo_assets::decode_png(ICON_PNG).ok()?;
+    Some(eframe::egui::IconData {
+        rgba: tex.rgba,
+        width: tex.width,
+        height: tex.height,
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     use eframe::egui::ViewportBuilder;
     use prdemo_app::{cli, TrackerApp};
@@ -15,10 +26,13 @@ fn main() -> eframe::Result {
         }
     };
 
-    let viewport = ViewportBuilder::default()
+    let mut viewport = ViewportBuilder::default()
         .with_title("Reality Tracker — PR:BF2 Replay Viewer")
         .with_inner_size(args.window.unwrap_or([1360.0, 860.0]))
         .with_min_inner_size([360.0, 480.0]);
+    if let Some(icon) = load_window_icon() {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
 
     let options = eframe::NativeOptions {
         viewport,

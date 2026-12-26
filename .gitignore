@@ -1,5 +1,12 @@
 .vs
 /target/
+/dist/
 test-replays/
 packed_maps/
+pr-tracker-maps-pack.zip
 /web/dist/
+android/.gradle/
+android/build/
+android/app/build/
+android/app/src/main/jniLibs/
+android/local.properties

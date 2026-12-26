@@ -11,7 +11,7 @@ pub use catalog::{AssetCatalog, AtlasRect, MapAssetEntry, ResolvedVehicleMeta, V
 #[cfg(target_arch = "wasm32")]
 pub use maps::fetch_map_image;
 #[cfg(not(target_arch = "wasm32"))]
-pub use maps::LayeredMapLoader;
+pub use maps::{LayeredMapLoader, MapLoader};
 
 #[derive(Debug, Error)]
 pub enum AssetError {

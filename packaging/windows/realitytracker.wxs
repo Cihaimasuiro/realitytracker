@@ -1,0 +1,57 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+      Name="Reality Tracker"
+      Manufacturer="Reality Tracker Contributors"
+      Version="$(var.Version)"
+      UpgradeCode="C7E4A912-6F38-4B9E-8D21-5A14F0C3E9B7"
+      Scope="perMachine"
+      InstallerVersion="500">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Reality Tracker is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="none" />
+
+    <Icon Id="AppIcon.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/yossizap/realitytracker" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Reality Tracker">
+        <Directory Id="PACKEDMAPSDIR" Name="packed_maps" />
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <ComponentGroup Id="AppComponents" Directory="INSTALLFOLDER">
+      <Component Id="MainExecutable" Guid="9E2B6C41-3D17-4A85-9C64-1F8E2A7B5031">
+        <File Id="AppExe" Source="$(var.BinPath)" KeyPath="yes">
+          <Shortcut
+              Id="StartMenuShortcut"
+              Directory="ProgramMenuFolder"
+              Name="Reality Tracker"
+              Description="BF5/BF6 tactical replay viewer for Project Reality: BF2 (.PRdemo)"
+              WorkingDirectory="INSTALLFOLDER"
+              Icon="AppIcon.ico"
+              Advertise="no" />
+        </File>
+        <ProgId Id="RealityTracker.PRdemo" Description="Project Reality Demo Replay" Icon="AppIcon.ico" IconIndex="0">
+          <Extension Id="PRdemo" ContentType="application/x-prdemo">
+            <Verb Id="open" Command="Open" TargetFile="AppExe" Argument="&quot;%1&quot;" />
+          </Extension>
+        </ProgId>
+      </Component>
+      <Component Id="LicenseFile" Guid="2B7F4D89-6A1E-4C32-B905-8E4C1D2F6042">
+        <File Source="$(var.LicensePath)" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="MapPackComponents" Directory="PACKEDMAPSDIR">
+      <Files Include="$(var.MapsDir)\*.webp" />
+      <Files Include="$(var.MapsDir)\manifest.json" />
+    </ComponentGroup>
+
+    <Feature Id="MainFeature" Title="Reality Tracker" Level="1">
+      <ComponentGroupRef Id="AppComponents" />
+      <ComponentGroupRef Id="MapPackComponents" />
+    </Feature>
+  </Package>
+</Wix>
