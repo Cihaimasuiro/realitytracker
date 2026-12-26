@@ -4,9 +4,9 @@
 use std::error::Error;
 
 use eframe::egui::{
-    self, pos2, vec2, Align2, CentralPanel, Color32, ColorImage, Context, CornerRadius, FontId,
-    Frame, Id, Image, Key, Margin, Panel, Pos2, Rect, RichText, Sense, Stroke, TextEdit,
-    TextureHandle, TextureOptions, Ui,
+    self, pos2, vec2, Align2, CentralPanel, Color32, ColorImage, Context, CornerRadius, FontId, Id,
+    Image, Key, Margin, Panel, Rect, RichText, Sense, Stroke, StrokeKind, TextEdit, TextureHandle,
+    TextureOptions, Ui,
 };
 use prdemo_assets::{decode_png, AssetCatalog, RgbaTexture};
 use prdemo_core::{InterpolatedWorld, Replay, Team, Vec3i16, WorldState};
@@ -781,6 +781,7 @@ impl TrackerApp {
         let atlas_tex = self.atlas_handle.as_ref().map(|h| h.id());
         let map_tex = self.map_handle.as_ref().map(|h| h.id());
 
+        self.last_top_bar_rect = None;
         self.last_scoreboard_strip_rect = None;
         self.last_dock_rect = None;
         self.last_bottom_panel_rect = None;
@@ -803,47 +804,49 @@ impl TrackerApp {
         self.last_lobby_card_rect = None;
         self.last_lobby_cta_rect = None;
 
-        // --- 1. Top HUD Strip (slim header always shown; dead replay buttons hidden when empty) ---
-        let mut top_actions = Default::default();
-        Panel::top("prdemo_top_hud")
-            .frame(egui::Frame::NONE)
-            .show(ui, |ui| {
-                let mut top_in = TopHudInput {
-                    replay: self.replay.as_ref(),
-                    state: self.replay.as_ref().map(|_| &self.curr_state),
-                    current_tick: self.current_tick,
-                    prev_tickets: self.prev_tickets_snapshot,
-                    catalog: &self.catalog,
-                    atlas_tex,
-                    inspector_open: self.inspector_open,
-                    scoreboard_open: self.scoreboard_open,
-                    is_mobile,
-                    safe_insets: self.safe_insets,
-                    screen_rect,
-                    active_popup: &mut self.active_popup,
-                    url_draft: &mut self.url_draft,
-                    loading_label: self.loading_status.as_deref(),
-                };
-                top_actions = draw_top_hud(ui, &mut top_in);
-            });
-        self.last_top_bar_rect = top_actions.top_bar_rect;
-        self.last_scoreboard_strip_rect = top_actions.scoreboard_strip_rect;
-        self.last_popup_rect = top_actions.popup_rect;
+        // --- 1. Top HUD Strip (ONLY when replay is loaded — home screen owns its own header) ---
+        if has_replay {
+            let mut top_actions = Default::default();
+            Panel::top("prdemo_top_hud")
+                .frame(egui::Frame::NONE)
+                .show(ui, |ui| {
+                    let mut top_in = TopHudInput {
+                        replay: self.replay.as_ref(),
+                        state: self.replay.as_ref().map(|_| &self.curr_state),
+                        current_tick: self.current_tick,
+                        prev_tickets: self.prev_tickets_snapshot,
+                        catalog: &self.catalog,
+                        atlas_tex,
+                        inspector_open: self.inspector_open,
+                        scoreboard_open: self.scoreboard_open,
+                        is_mobile,
+                        safe_insets: self.safe_insets,
+                        screen_rect,
+                        active_popup: &mut self.active_popup,
+                        url_draft: &mut self.url_draft,
+                        loading_label: self.loading_status.as_deref(),
+                    };
+                    top_actions = draw_top_hud(ui, &mut top_in);
+                });
+            self.last_top_bar_rect = top_actions.top_bar_rect;
+            self.last_scoreboard_strip_rect = top_actions.scoreboard_strip_rect;
+            self.last_popup_rect = top_actions.popup_rect;
 
-        if top_actions.open_file_dialog {
-            self.trigger_open_file_dialog(&ctx);
-        }
-        if let Some(src) = top_actions.load_source {
-            self.request_load_source(src, Some(ctx.clone()));
-        }
-        if top_actions.copy_share_link {
-            self.copy_share_link(&ctx);
-        }
-        if top_actions.toggle_inspector {
-            self.inspector_open = !self.inspector_open;
-        }
-        if top_actions.toggle_scoreboard && has_replay {
-            self.scoreboard_open = !self.scoreboard_open;
+            if top_actions.open_file_dialog {
+                self.trigger_open_file_dialog(&ctx);
+            }
+            if let Some(src) = top_actions.load_source {
+                self.request_load_source(src, Some(ctx.clone()));
+            }
+            if top_actions.copy_share_link {
+                self.copy_share_link(&ctx);
+            }
+            if top_actions.toggle_inspector {
+                self.inspector_open = !self.inspector_open;
+            }
+            if top_actions.toggle_scoreboard {
+                self.scoreboard_open = !self.scoreboard_open;
+            }
         }
 
         // --- 2. Bottom Timeline Bar / Mobile Playback Dock (ONLY when replay is loaded!) ---
@@ -1264,61 +1267,22 @@ impl TrackerApp {
         }
     }
 
-    /// BF5/BF6 Tactical Briefing Lobby when `replay.is_none()`:
-    /// - Zero `centered_and_justified` clipping bug!
-    /// - Self-sizing card inside a `ScrollArea::vertical()` fallback so short/landscape viewports (`844×390`) never clip.
-    /// - Subtle tactical grid + corner crosshairs backdrop, interactive drag-and-drop highlight,
-    ///   touch-friendly `OPEN .PRDEMO` + inline `LOAD FROM URL`, and 1-click bundled examples grid.
+    /// Minimalist asymmetric BF5 / PR Server-Browser Home Screen when `replay.is_none()`.
+    ///
+    /// Flat matte obsidian `#0B0E11` canvas (zero decorative grids, zero corner brackets, zero
+    /// modal card chrome), clean primary actions, single-column tabular `SAMPLE REPLAYS` list,
+    /// and a full-window drag-and-drop overlay shown *only* while dragging a file over the window.
     fn draw_empty_lobby(&mut self, ui: &mut Ui, ctx: &Context, screen_rect: Rect, is_mobile: bool) {
+        const HOME_BG: Color32 = Color32::from_rgb(0x0B, 0x0E, 0x11);
+        const ROW_DIVIDER: Color32 = Color32::from_rgb(0x1E, 0x24, 0x2C);
+        const ROW_HOVER: Color32 = Color32::from_rgb(0x14, 0x1A, 0x22);
+        const MUTED_DIM: Color32 = Color32::from_rgb(0x6B, 0x77, 0x85);
+
         let full_rect = ui.available_rect_before_wrap();
-        let painter = ui.painter_at(full_rect);
+        ui.painter_at(full_rect)
+            .rect_filled(full_rect, CornerRadius::ZERO, HOME_BG);
 
-        // 1. Subtle obsidian tactical grid + corner crosshairs backdrop
-        painter.rect_filled(full_rect, CornerRadius::ZERO, theme::SURFACE);
-        let grid_step = 48.0;
-        let grid_stroke = Stroke::new(1.0, Color32::from_rgba_unmultiplied(0x2A, 0x31, 0x3A, 48));
-        let mut gx = full_rect.left() + grid_step;
-        while gx < full_rect.right() {
-            painter.vline(gx, full_rect.top()..=full_rect.bottom(), grid_stroke);
-            gx += grid_step;
-        }
-        let mut gy = full_rect.top() + grid_step;
-        while gy < full_rect.bottom() {
-            painter.hline(full_rect.left()..=full_rect.right(), gy, grid_stroke);
-            gy += grid_step;
-        }
-        // Subtle tactical corner L-ticks
-        let tick = 14.0;
-        let pad = 14.0;
-        let tick_stroke = Stroke::new(1.0, Color32::from_rgba_unmultiplied(0x8A, 0x96, 0xA3, 95));
-        let corners = [
-            (
-                pos2(full_rect.left() + pad, full_rect.top() + pad),
-                1.0f32,
-                1.0f32,
-            ),
-            (
-                pos2(full_rect.right() - pad, full_rect.top() + pad),
-                -1.0,
-                1.0,
-            ),
-            (
-                pos2(full_rect.left() + pad, full_rect.bottom() - pad),
-                1.0,
-                -1.0,
-            ),
-            (
-                pos2(full_rect.right() - pad, full_rect.bottom() - pad),
-                -1.0,
-                -1.0,
-            ),
-        ];
-        for (c, dx, dy) in corners {
-            painter.line_segment([c, pos2(c.x + dx * tick, c.y)], tick_stroke);
-            painter.line_segment([c, pos2(c.x, c.y + dy * tick)], tick_stroke);
-        }
-
-        // 2. Compute safe bounds strictly inside SafeInsets
+        // Compute safe bounds strictly inside SafeInsets
         let safe_left = self
             .safe_insets
             .safe_left_x(screen_rect)
@@ -1327,26 +1291,43 @@ impl TrackerApp {
             .safe_insets
             .safe_right_x(screen_rect)
             .min(full_rect.right());
+        let safe_top = self
+            .safe_insets
+            .safe_top_y(screen_rect)
+            .max(full_rect.top());
         let safe_bottom = self
             .safe_insets
             .safe_bottom_limit(screen_rect)
             .min(full_rect.bottom());
         let safe_rect = Rect::from_min_max(
-            pos2(safe_left, full_rect.top()),
-            pos2(safe_right, safe_bottom.max(full_rect.top() + 80.0)),
+            pos2(safe_left, safe_top),
+            pos2(safe_right, safe_bottom.max(safe_top + 80.0)),
         );
 
-        let compact_h = safe_rect.height() < 460.0;
-        let card_w = if is_mobile {
-            (safe_rect.width() - 24.0).clamp(240.0, 520.0)
+        let compact_h = safe_rect.height() < 520.0;
+        let col_w = if is_mobile {
+            (safe_rect.width() - 32.0).clamp(240.0, 680.0)
         } else {
-            (safe_rect.width() - 32.0).clamp(300.0, 560.0)
+            (safe_rect.width() - 64.0).clamp(320.0, 720.0)
         };
-        let side_pad = ((safe_rect.width() - card_w) * 0.5).max(8.0);
-        let top_pad = ((safe_rect.height() - self.last_lobby_card_h) * 0.42).max(10.0);
+        // Calm asymmetric left offset on desktop (like BF5 menus / PR server browser),
+        // clean 16px margin on phones.
+        let left_pad = if is_mobile {
+            ((safe_rect.width() - col_w) * 0.5).max(16.0)
+        } else {
+            ((safe_rect.width() - col_w) * 0.22).clamp(32.0, 148.0)
+        };
+        let top_pad = if compact_h {
+            16.0
+        } else if is_mobile {
+            24.0
+        } else {
+            ((safe_rect.height() - self.last_lobby_card_h) * 0.30).clamp(28.0, 108.0)
+        };
+
+        let btn_h = if is_mobile && !compact_h { 44.0 } else { 36.0 };
+        let row_h = if is_mobile && !compact_h { 46.0 } else { 36.0 };
         let hovering_file = ctx.input(|i| !i.raw.hovered_files.is_empty());
-        let btn_h = if is_mobile && !compact_h { 44.0 } else { 34.0 };
-        let ex_h = if is_mobile && !compact_h { 40.0 } else { 28.0 };
 
         let mut open_clicked = false;
         let mut load_source: Option<String> = None;
@@ -1360,221 +1341,342 @@ impl TrackerApp {
                     |ui| {
                         ui.add_space(top_pad);
                         ui.horizontal(|ui| {
-                            ui.add_space(side_pad);
-                            let card_resp = Frame::NONE
-                                .fill(Color32::from_rgb(0x0D, 0x11, 0x17))
-                                .stroke(Stroke::new(1.0, theme::HAIRLINE))
-                                .corner_radius(CornerRadius::ZERO)
-                                .inner_margin(Margin::same(if compact_h { 12 } else { 18 }))
-                                .show(ui, |ui| {
-                                    let inner_w = card_w - if compact_h { 24.0 } else { 36.0 };
-                                    ui.set_min_width(inner_w);
-                                    ui.set_max_width(inner_w);
+                            ui.add_space(left_pad);
+                            let block_resp = ui.vertical(|ui| {
+                                ui.set_min_width(col_w);
+                                ui.set_max_width(col_w);
+
+                                // 1. Header block: small crisp logo + title + plain subtitle
+                                ui.horizontal(|ui| {
+                                    if let Some(logo) = &self.logo_handle {
+                                        let sz = if compact_h { 26.0 } else { 34.0 };
+                                        ui.add(Image::new((logo.id(), vec2(sz, sz))));
+                                        ui.add_space(8.0);
+                                    }
                                     ui.vertical(|ui| {
-                                        ui.set_width(inner_w);
-
-                                        // Header: App logo + REALITY TRACKER + engine subtitle
-                                        ui.horizontal(|ui| {
-                                            if let Some(logo) = &self.logo_handle {
-                                                let sz = if compact_h { 24.0 } else { 32.0 };
-                                                ui.add(Image::new((logo.id(), vec2(sz, sz))));
-                                                ui.add_space(4.0);
-                                            }
-                                            ui.vertical(|ui| {
-                                                ui.label(
-                                                    RichText::new("REALITY TRACKER")
-                                                        .family(theme::semibold_family())
-                                                        .size(if compact_h { 15.0 } else { 18.0 })
-                                                        .color(theme::TEXT),
-                                                );
-                                                ui.label(
-                                                    RichText::new(format!(
-                                                        "PR:BF2 v{}  ·  RUST TACTICAL REPLAY ENGINE",
-                                                        self.catalog.pr_version
-                                                    ))
-                                                    .monospace()
-                                                    .size(10.5)
-                                                    .color(theme::MUTED),
-                                                );
-                                            });
-                                        });
-
-                                        ui.add_space(if compact_h { 8.0 } else { 12.0 });
-
-                                        // Interactive Drag-and-Drop Zone
-                                        let drop_h = if compact_h { 44.0 } else { 58.0 };
-                                        let (drop_rect, drop_resp) = ui.allocate_exact_size(
-                                            vec2(inner_w, drop_h),
-                                            Sense::click(),
+                                        ui.label(
+                                            RichText::new("REALITY TRACKER")
+                                                .family(theme::semibold_family())
+                                                .size(if compact_h { 18.0 } else { 22.0 })
+                                                .color(theme::TEXT),
                                         );
-                                        let drop_border = if hovering_file || drop_resp.hovered() {
-                                            theme::BLUFOR_BLUE
-                                        } else {
-                                            theme::POPUP_BORDER
-                                        };
-                                        let drop_bg = if hovering_file {
-                                            Color32::from_rgba_unmultiplied(0x4D, 0xB8, 0xFF, 24)
-                                        } else {
-                                            theme::INSET
-                                        };
-                                        ui.painter().rect_filled(
-                                            drop_rect,
-                                            CornerRadius::ZERO,
-                                            drop_bg,
-                                        );
-                                        draw_dashed_rect(
-                                            ui.painter(),
-                                            drop_rect,
-                                            Stroke::new(1.2, drop_border),
-                                            6.0,
-                                            4.0,
-                                        );
-                                        let drop_txt = if hovering_file {
-                                            "RELEASE TO PARSE .PRDEMO"
-                                        } else {
-                                            "DROP .PRDEMO FILE HERE  (OR CLICK TO BROWSE)"
-                                        };
-                                        ui.painter().text(
-                                            drop_rect.center(),
-                                            Align2::CENTER_CENTER,
-                                            drop_txt,
-                                            FontId::new(11.0, theme::semibold_family()),
-                                            if hovering_file {
-                                                theme::BLUFOR_BLUE
-                                            } else {
-                                                theme::MUTED
-                                            },
-                                        );
-                                        if drop_resp.clicked() {
-                                            open_clicked = true;
-                                        }
-
-                                        ui.add_space(if compact_h { 8.0 } else { 10.0 });
-
-                                        // Primary Action Row (OPEN .PRDEMO + LOAD FROM URL)
-                                        let half_w = ((inner_w - 8.0) * 0.5).max(100.0);
-                                        let cta_resp = ui.horizontal(|ui| {
-                                            let open_btn = ui.add(theme::tile(
-                                                true,
-                                                "OPEN .PRDEMO",
-                                                vec2(half_w, btn_h),
-                                            ));
-                                            if open_btn.clicked() {
-                                                open_clicked = true;
-                                            }
-                                            let url_btn = ui.add(theme::tile(
-                                                self.lobby_url_open,
-                                                "LOAD FROM URL",
-                                                vec2(half_w, btn_h),
-                                            ));
-                                            if url_btn.clicked() {
-                                                self.lobby_url_open = !self.lobby_url_open;
-                                            }
-                                        });
-                                        self.last_lobby_cta_rect = Some(cta_resp.response.rect);
-
-                                        // Inline URL paste-and-go field
-                                        if self.lobby_url_open {
-                                            ui.add_space(6.0);
-                                            ui.horizontal(|ui| {
-                                                let edit = ui.add(
-                                                    TextEdit::singleline(&mut self.url_draft)
-                                                        .hint_text("https://.../tracker_match.PRdemo")
-                                                        .desired_width((inner_w - 74.0).max(100.0)),
-                                                );
-                                                let enter = edit.lost_focus()
-                                                    && ctx.input(|i| i.key_pressed(Key::Enter));
-                                                if (ui
-                                                    .add(theme::tile(true, "FETCH", vec2(66.0, 26.0)))
-                                                    .clicked()
-                                                    || enter)
-                                                    && !self.url_draft.trim().is_empty()
-                                                {
-                                                    load_source =
-                                                        Some(self.url_draft.trim().to_owned());
-                                                }
-                                            });
-                                            #[cfg(target_arch = "wasm32")]
-                                            ui.label(
-                                                RichText::new(
-                                                    "Note: Some PR server archives block browser CORS — download the file and use OPEN .PRDEMO if blocked.",
-                                                )
-                                                .size(10.0)
-                                                .color(theme::MUTED),
-                                            );
-                                        }
-
-                                        ui.add_space(if compact_h { 8.0 } else { 12.0 });
-                                        theme::section_header(ui, "QUICK LAUNCH — EXAMPLES");
-                                        ui.add_space(5.0);
-
-                                        // 2-column grid on desktop/landscape, 1-column on narrow mobile
-                                        let use_two_cols = card_w >= 420.0;
-                                        if use_two_cols {
-                                            let col_w = ((inner_w - 8.0) * 0.5).max(140.0);
-                                            for pair in EXAMPLES.chunks(2) {
-                                                let item_w =
-                                                    if pair.len() == 1 { inner_w } else { col_w };
-                                                ui.horizontal(|ui| {
-                                                    for ex in pair {
-                                                        if ui
-                                                            .add(theme::action(
-                                                                ex.short_label,
-                                                                vec2(item_w, ex_h),
-                                                            ))
-                                                            .on_hover_text(ex.label)
-                                                            .clicked()
-                                                        {
-                                                            load_source =
-                                                                Some(ex.rel_path.to_owned());
-                                                        }
-                                                    }
-                                                });
-                                            }
-                                        } else {
-                                            for ex in EXAMPLES {
-                                                if ui
-                                                    .add(theme::action(
-                                                        ex.short_label,
-                                                        vec2(inner_w, ex_h),
-                                                    ))
-                                                    .on_hover_text(ex.label)
-                                                    .clicked()
-                                                {
-                                                    load_source = Some(ex.rel_path.to_owned());
-                                                }
-                                            }
-                                        }
-
-                                        ui.add_space(if compact_h { 6.0 } else { 10.0 });
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(
-                                                    "SPACE Play · SCROLL/PINCH Zoom · CLICK Inspect · M Ruler · TAB Scoreboard",
-                                                )
-                                                .monospace()
-                                                .size(10.0)
-                                                .color(theme::MUTED),
-                                            )
-                                            .wrap(),
+                                        ui.label(
+                                            RichText::new(concat!(
+                                                "Project Reality: BF2 Replay Viewer  ·  v",
+                                                env!("CARGO_PKG_VERSION")
+                                            ))
+                                            .size(12.0)
+                                            .color(theme::MUTED),
                                         );
                                     });
                                 });
 
-                            // Crisp 2px `#F5F7FA` BF5 top accent bar on the card
-                            let cr = card_resp.response.rect;
-                            ui.painter().rect_filled(
-                                Rect::from_min_max(cr.min, pos2(cr.right(), cr.top() + 2.0)),
-                                CornerRadius::ZERO,
-                                theme::INVERTED_BG,
-                            );
-                            self.last_lobby_card_rect = Some(cr);
-                            self.last_lobby_card_h = cr.height();
+                                ui.add_space(if compact_h { 14.0 } else { 22.0 });
+
+                                // 2. Primary actions row: OPEN .PRDEMO + LOAD URL + quiet drop hint
+                                let cta_resp = if is_mobile && col_w < 420.0 {
+                                    let half_w = ((col_w - 8.0) * 0.5).max(110.0);
+                                    ui.horizontal(|ui| {
+                                        if ui
+                                            .add(theme::tile(
+                                                true,
+                                                "OPEN .PRDEMO",
+                                                vec2(half_w, btn_h),
+                                            ))
+                                            .clicked()
+                                        {
+                                            open_clicked = true;
+                                        }
+                                        if ui
+                                            .add(theme::tile(
+                                                self.lobby_url_open,
+                                                "LOAD URL",
+                                                vec2(half_w, btn_h),
+                                            ))
+                                            .clicked()
+                                        {
+                                            self.lobby_url_open = !self.lobby_url_open;
+                                        }
+                                    })
+                                    .response
+                                } else {
+                                    ui.horizontal(|ui| {
+                                        if ui
+                                            .add(theme::tile(
+                                                true,
+                                                "OPEN .PRDEMO",
+                                                vec2(142.0, btn_h),
+                                            ))
+                                            .clicked()
+                                        {
+                                            open_clicked = true;
+                                        }
+                                        ui.add_space(4.0);
+                                        if ui
+                                            .add(theme::tile(
+                                                self.lobby_url_open,
+                                                "LOAD URL",
+                                                vec2(104.0, btn_h),
+                                            ))
+                                            .clicked()
+                                        {
+                                            self.lobby_url_open = !self.lobby_url_open;
+                                        }
+                                        ui.add_space(10.0);
+                                        ui.label(
+                                            RichText::new("or drop a .PRdemo file anywhere")
+                                                .size(12.0)
+                                                .color(MUTED_DIM),
+                                        );
+                                    })
+                                    .response
+                                };
+                                self.last_lobby_cta_rect = Some(cta_resp.rect);
+
+                                // Sleek inline URL input (zero modal bounce)
+                                if self.lobby_url_open {
+                                    ui.add_space(8.0);
+                                    let url_h = if is_mobile && !compact_h { 38.0 } else { 28.0 };
+                                    ui.horizontal(|ui| {
+                                        let edit = ui.add(
+                                            TextEdit::singleline(&mut self.url_draft)
+                                                .hint_text("https://.../tracker_match.PRdemo")
+                                                .desired_width((col_w - 80.0).max(120.0)),
+                                        );
+                                        let enter = edit.lost_focus()
+                                            && ctx.input(|i| i.key_pressed(Key::Enter));
+                                        if (ui
+                                            .add(theme::tile(true, "FETCH", vec2(72.0, url_h)))
+                                            .clicked()
+                                            || enter)
+                                            && !self.url_draft.trim().is_empty()
+                                        {
+                                            load_source = Some(self.url_draft.trim().to_owned());
+                                        }
+                                    });
+                                    #[cfg(target_arch = "wasm32")]
+                                    ui.label(
+                                        RichText::new(
+                                            "Browser CORS may block some PR archives — download the file and use OPEN .PRDEMO if blocked.",
+                                        )
+                                        .size(10.5)
+                                        .color(MUTED_DIM),
+                                    );
+                                }
+
+                                // Inline loading feedback when fetching from home screen
+                                if let Some(msg) = &self.loading_status {
+                                    ui.add_space(6.0);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(msg)
+                                                .monospace()
+                                                .size(11.0)
+                                                .color(theme::WARN_AMBER),
+                                        )
+                                        .wrap(),
+                                    );
+                                }
+
+                                ui.add_space(if compact_h { 14.0 } else { 24.0 });
+
+                                // Structural 1px hairline separating actions from Sample Replays
+                                let (div_r, _) =
+                                    ui.allocate_exact_size(vec2(col_w, 1.0), Sense::empty());
+                                ui.painter().hline(
+                                    div_r.left()..=div_r.right(),
+                                    div_r.center().y,
+                                    Stroke::new(1.0, ROW_DIVIDER),
+                                );
+
+                                ui.add_space(if compact_h { 10.0 } else { 16.0 });
+
+                                // 3. PR Server-Browser style `SAMPLE REPLAYS` tabular list
+                                ui.label(
+                                    RichText::new("SAMPLE REPLAYS")
+                                        .family(theme::semibold_family())
+                                        .size(11.0)
+                                        .color(theme::MUTED),
+                                );
+                                ui.add_space(6.0);
+
+                                let show_meta_cols = col_w >= 460.0;
+                                let w_load = if show_meta_cols { 62.0 } else { 0.0 };
+                                let w_len = if show_meta_cols { 72.0 } else { 0.0 };
+                                let w_layer = 56.0f32;
+                                let w_mode = 64.0f32;
+
+                                let x_load_r = col_w - 8.0;
+                                let x_len_r = if show_meta_cols {
+                                    x_load_r - w_load
+                                } else {
+                                    col_w - 8.0
+                                };
+                                let x_layer_r = x_len_r - w_len;
+                                let x_mode_l = x_layer_r - w_layer - w_mode;
+
+                                // Table column header bar
+                                let (hdr_r, _) =
+                                    ui.allocate_exact_size(vec2(col_w, 22.0), Sense::empty());
+                                let hp = ui.painter();
+                                hp.hline(
+                                    hdr_r.left()..=hdr_r.right(),
+                                    hdr_r.bottom(),
+                                    Stroke::new(1.0, theme::HAIRLINE),
+                                );
+                                let hfont = FontId::monospace(10.0);
+                                let hy = hdr_r.center().y;
+                                hp.text(
+                                    pos2(hdr_r.left() + 8.0, hy),
+                                    Align2::LEFT_CENTER,
+                                    "MAP",
+                                    hfont.clone(),
+                                    MUTED_DIM,
+                                );
+                                hp.text(
+                                    pos2(hdr_r.left() + x_mode_l, hy),
+                                    Align2::LEFT_CENTER,
+                                    "MODE",
+                                    hfont.clone(),
+                                    MUTED_DIM,
+                                );
+                                hp.text(
+                                    pos2(hdr_r.left() + x_layer_r, hy),
+                                    Align2::RIGHT_CENTER,
+                                    "LAYER",
+                                    hfont.clone(),
+                                    MUTED_DIM,
+                                );
+                                if show_meta_cols {
+                                    hp.text(
+                                        pos2(hdr_r.left() + x_len_r, hy),
+                                        Align2::RIGHT_CENTER,
+                                        "LENGTH",
+                                        hfont,
+                                        MUTED_DIM,
+                                    );
+                                }
+
+                                // 5 aligned single-column match rows
+                                for ex in EXAMPLES {
+                                    let (rr, resp) = ui
+                                        .allocate_exact_size(vec2(col_w, row_h), Sense::click());
+                                    let p = ui.painter();
+                                    let hovered =
+                                        resp.hovered() || resp.is_pointer_button_down_on();
+                                    if hovered {
+                                        p.rect_filled(rr, CornerRadius::ZERO, ROW_HOVER);
+                                        // Crisp 2px left indicator bar on hovered row
+                                        p.rect_filled(
+                                            Rect::from_min_max(
+                                                rr.min,
+                                                pos2(rr.left() + 2.0, rr.bottom()),
+                                            ),
+                                            CornerRadius::ZERO,
+                                            theme::INVERTED_BG,
+                                        );
+                                    }
+                                    p.hline(
+                                        rr.left()..=rr.right(),
+                                        rr.bottom(),
+                                        Stroke::new(1.0, ROW_DIVIDER),
+                                    );
+
+                                    let cy = rr.center().y;
+                                    p.text(
+                                        pos2(rr.left() + 8.0, cy),
+                                        Align2::LEFT_CENTER,
+                                        ex.map_name,
+                                        FontId::proportional(if is_mobile { 13.5 } else { 13.0 }),
+                                        theme::TEXT,
+                                    );
+                                    p.text(
+                                        pos2(rr.left() + x_mode_l, cy),
+                                        Align2::LEFT_CENTER,
+                                        ex.mode,
+                                        FontId::monospace(11.5),
+                                        if hovered { theme::TEXT } else { theme::MUTED },
+                                    );
+                                    p.text(
+                                        pos2(rr.left() + x_layer_r, cy),
+                                        Align2::RIGHT_CENTER,
+                                        ex.layer,
+                                        FontId::monospace(11.5),
+                                        if hovered { theme::TEXT } else { theme::MUTED },
+                                    );
+                                    if show_meta_cols {
+                                        p.text(
+                                            pos2(rr.left() + x_len_r, cy),
+                                            Align2::RIGHT_CENTER,
+                                            ex.length,
+                                            FontId::monospace(11.0),
+                                            MUTED_DIM,
+                                        );
+                                        if hovered {
+                                            p.text(
+                                                pos2(rr.left() + x_load_r, cy),
+                                                Align2::RIGHT_CENTER,
+                                                "LOAD >",
+                                                FontId::new(10.5, theme::semibold_family()),
+                                                theme::TEXT,
+                                            );
+                                        }
+                                    }
+                                    if resp.clicked() {
+                                        load_source = Some(ex.rel_path.to_owned());
+                                    }
+                                }
+
+                                // 4. Quiet footer with generous breathing room (touch-specific on mobile)
+                                ui.add_space(if compact_h { 12.0 } else { 20.0 });
+                                let footer_hint = if is_mobile {
+                                    "Drag: Pan  ·  Pinch: Zoom  ·  Tap: Inspect"
+                                } else {
+                                    "Space: Play  ·  Scroll/Pinch: Zoom  ·  M: Ruler  ·  Tab: Scoreboard"
+                                };
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(footer_hint)
+                                            .monospace()
+                                            .size(10.5)
+                                            .color(MUTED_DIM),
+                                    )
+                                    .wrap(),
+                                );
+                            });
+
+                            let br = block_resp.response.rect;
+                            self.last_lobby_card_rect = Some(br);
+                            self.last_lobby_card_h = br.height();
                         });
-                        ui.add_space(12.0);
-                    });
+                        ui.add_space(16.0);
+                    },
+                );
             },
         );
+
+        // Full-window drag-and-drop overlay painted ONLY while dragging a file over the window.
+        if hovering_file {
+            let p = ui.painter_at(full_rect);
+            p.rect_filled(
+                full_rect,
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(0x08, 0x0B, 0x0E, 224),
+            );
+            p.rect_stroke(
+                full_rect.shrink(14.0),
+                CornerRadius::ZERO,
+                Stroke::new(1.5, theme::BLUFOR_BLUE),
+                StrokeKind::Inside,
+            );
+            p.text(
+                full_rect.center(),
+                Align2::CENTER_CENTER,
+                "DROP .PRDEMO FILE TO OPEN",
+                FontId::new(15.0, theme::semibold_family()),
+                theme::TEXT,
+            );
+        }
 
         if open_clicked {
             self.trigger_open_file_dialog(ctx);
@@ -1583,28 +1685,6 @@ impl TrackerApp {
             self.request_load_source(src, Some(ctx.clone()));
         }
     }
-}
-
-fn draw_dashed_rect(painter: &egui::Painter, rect: Rect, stroke: Stroke, dash: f32, gap: f32) {
-    let step = dash + gap;
-    let draw_edge = |a: Pos2, b: Pos2| {
-        let v = b - a;
-        let len = v.length();
-        if len <= 0.1 {
-            return;
-        }
-        let dir = v / len;
-        let mut t = 0.0;
-        while t < len {
-            let t_end = (t + dash).min(len);
-            painter.line_segment([a + dir * t, a + dir * t_end], stroke);
-            t += step;
-        }
-    };
-    draw_edge(rect.left_top(), rect.right_top());
-    draw_edge(rect.right_top(), rect.right_bottom());
-    draw_edge(rect.right_bottom(), rect.left_bottom());
-    draw_edge(rect.left_bottom(), rect.left_top());
 }
 
 impl eframe::App for TrackerApp {

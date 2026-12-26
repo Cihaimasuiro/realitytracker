@@ -895,7 +895,7 @@ dependencies = [
 
 [[package]]
 name = "extract-tracker-assets"
-version = "2.1.1"
+version = "2.2.0"
 dependencies = [
  "png 0.17.16",
  "prdemo-core",
@@ -2349,7 +2349,7 @@ dependencies = [
 
 [[package]]
 name = "prdemo-android"
-version = "2.1.1"
+version = "2.2.0"
 dependencies = [
  "android-activity",
  "eframe",
@@ -2360,7 +2360,7 @@ dependencies = [
 
 [[package]]
 name = "prdemo-app"
-version = "2.1.1"
+version = "2.2.0"
 dependencies = [
  "eframe",
  "miniz_oxide 0.8.9",
@@ -2378,7 +2378,7 @@ dependencies = [
 
 [[package]]
 name = "prdemo-assets"
-version = "2.1.1"
+version = "2.2.0"
 dependencies = [
  "image-webp",
  "js-sys",
@@ -2394,7 +2394,7 @@ dependencies = [
 
 [[package]]
 name = "prdemo-core"
-version = "2.1.1"
+version = "2.2.0"
 dependencies = [
  "flate2",
  "serde",

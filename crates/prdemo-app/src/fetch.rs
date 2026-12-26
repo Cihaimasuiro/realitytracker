@@ -8,38 +8,56 @@ use std::sync::Arc;
 use prdemo_assets::RgbaTexture;
 use prdemo_core::Replay;
 
-/// Bundled example replays shipped in the repository (all 5 verified in Phase 1).
+/// Bundled sample replays shipped in the repository (all 5 verified against legacy JS parity).
 #[derive(Debug, Clone, Copy)]
 pub struct ExampleDemo {
+    pub map_name: &'static str,
+    pub mode: &'static str,
+    pub layer: &'static str,
+    pub length: &'static str,
     pub label: &'static str,
-    pub short_label: &'static str,
     pub rel_path: &'static str,
 }
 
 pub const EXAMPLES: &[ExampleDemo] = &[
     ExampleDemo {
-        label: "Kashan Desert · AAS 128 (2021, v1.6.6.1)",
-        short_label: "KASHAN DESERT · AAS 128",
+        map_name: "Kashan Desert",
+        mode: "AAS",
+        layer: "128",
+        length: "19 min",
+        label: "Kashan Desert · AAS 128 (19 min)",
         rel_path: "examples/tracker_2021_06_24_14_37_43_kashan_desert_gpm_cq_128.PRdemo",
     },
     ExampleDemo {
-        label: "Korengal · Insurgency 64 (109 min)",
-        short_label: "KORENGAL · INS 64",
+        map_name: "Korengal Valley",
+        mode: "INS",
+        layer: "64",
+        length: "109 min",
+        label: "Korengal Valley · INS 64 (109 min)",
         rel_path: "examples/tracker_2018_04_06_00_24_26_korengal_gpm_insurgency_64.PRdemo",
     },
     ExampleDemo {
-        label: "Black Gold · AAS 64 (52 min)",
-        short_label: "BLACK GOLD · AAS 64",
-        rel_path: "examples/tracker_2018_04_05_20_49_09_black_gold_gpm_cq_64.PRdemo",
-    },
-    ExampleDemo {
+        map_name: "Burning Sands",
+        mode: "AAS",
+        layer: "64",
+        length: "106 min",
         label: "Burning Sands · AAS 64 (106 min)",
-        short_label: "BURNING SANDS · AAS 64",
         rel_path: "examples/nov20.PRdemo",
     },
     ExampleDemo {
+        map_name: "Black Gold",
+        mode: "AAS",
+        layer: "64",
+        length: "52 min",
+        label: "Black Gold · AAS 64 (52 min)",
+        rel_path: "examples/tracker_2018_04_05_20_49_09_black_gold_gpm_cq_64.PRdemo",
+    },
+    ExampleDemo {
+        map_name: "Xiangshan",
+        mode: "AAS",
+        layer: "64",
+        length: "59 min",
         label: "Xiangshan · AAS 64 (59 min)",
-        short_label: "XIANGSHAN · AAS 64",
         rel_path: "examples/august18.PRdemo",
     },
 ];

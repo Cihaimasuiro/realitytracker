@@ -116,10 +116,16 @@ fn draw_desktop_bar(ui: &mut Ui, input: &mut TopHudInput<'_>, actions: &mut TopH
                 let r = ui.label(
                     RichText::new("REALITY TRACKER")
                         .family(theme::semibold_family())
-                        .size(13.0)
+                        .size(12.5)
                         .color(theme::TEXT),
                 );
-                left_end_x = r.rect.right();
+                let vr = ui.label(
+                    RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
+                        .monospace()
+                        .size(11.0)
+                        .color(theme::MUTED),
+                );
+                left_end_x = r.rect.right().max(vr.rect.right());
             }
 
             if let Some(msg) = input.loading_label {
@@ -135,15 +141,15 @@ fn draw_desktop_bar(ui: &mut Ui, input: &mut TopHudInput<'_>, actions: &mut TopH
         },
     );
 
-    // 2. Right controls (hide dead replay buttons when no replay is loaded)
+    // 2. Right controls — hidden while on the home screen so actions never duplicate
     let mut right_start_x = full_rect.right();
-    ui.scope_builder(
-        UiBuilder::new()
-            .max_rect(full_rect)
-            .layout(Layout::right_to_left(Align::Center)),
-        |ui| {
-            let btn_sz = vec2(0.0, 24.0);
-            if input.replay.is_some() {
+    if input.replay.is_some() {
+        ui.scope_builder(
+            UiBuilder::new()
+                .max_rect(full_rect)
+                .layout(Layout::right_to_left(Align::Center)),
+            |ui| {
+                let btn_sz = vec2(0.0, 24.0);
                 let r = ui.add(theme::tile(input.inspector_open, "PANEL", btn_sz));
                 right_start_x = right_start_x.min(r.rect.left());
                 if r.clicked() {
@@ -163,44 +169,44 @@ fn draw_desktop_bar(ui: &mut Ui, input: &mut TopHudInput<'_>, actions: &mut TopH
                 if r.clicked() {
                     actions.toggle_scoreboard = true;
                 }
-            }
 
-            let r = ui.add(theme::tile(
-                *input.active_popup == TopPopup::Examples,
-                "EXAMPLES",
-                btn_sz,
-            ));
-            right_start_x = right_start_x.min(r.rect.left());
-            if r.clicked() {
-                *input.active_popup = if *input.active_popup == TopPopup::Examples {
-                    TopPopup::None
-                } else {
-                    TopPopup::Examples
-                };
-            }
+                let r = ui.add(theme::tile(
+                    *input.active_popup == TopPopup::Examples,
+                    "EXAMPLES",
+                    btn_sz,
+                ));
+                right_start_x = right_start_x.min(r.rect.left());
+                if r.clicked() {
+                    *input.active_popup = if *input.active_popup == TopPopup::Examples {
+                        TopPopup::None
+                    } else {
+                        TopPopup::Examples
+                    };
+                }
 
-            let r = ui.add(theme::tile(
-                *input.active_popup == TopPopup::UrlInput,
-                "URL",
-                btn_sz,
-            ));
-            right_start_x = right_start_x.min(r.rect.left());
-            if r.clicked() {
-                *input.active_popup = if *input.active_popup == TopPopup::UrlInput {
-                    TopPopup::None
-                } else {
-                    TopPopup::UrlInput
-                };
-            }
+                let r = ui.add(theme::tile(
+                    *input.active_popup == TopPopup::UrlInput,
+                    "URL",
+                    btn_sz,
+                ));
+                right_start_x = right_start_x.min(r.rect.left());
+                if r.clicked() {
+                    *input.active_popup = if *input.active_popup == TopPopup::UrlInput {
+                        TopPopup::None
+                    } else {
+                        TopPopup::UrlInput
+                    };
+                }
 
-            let r = ui.add(theme::action("OPEN", btn_sz));
-            right_start_x = right_start_x.min(r.rect.left());
-            if r.clicked() {
-                *input.active_popup = TopPopup::None;
-                actions.open_file_dialog = true;
-            }
-        },
-    );
+                let r = ui.add(theme::action("OPEN", btn_sz));
+                right_start_x = right_start_x.min(r.rect.left());
+                if r.clicked() {
+                    *input.active_popup = TopPopup::None;
+                    actions.open_file_dialog = true;
+                }
+            },
+        );
+    }
 
     // 3. Visually centered BF5/BF6 Scoreboard Strip over the map canvas area
     if let (Some(replay), Some(state)) = (input.replay, input.state) {
@@ -239,6 +245,7 @@ fn draw_desktop_bar(ui: &mut Ui, input: &mut TopHudInput<'_>, actions: &mut TopH
 
 fn draw_mobile_bar(ui: &mut Ui, input: &mut TopHudInput<'_>) {
     ui.horizontal(|ui| {
+        ui.set_min_width(ui.available_width());
         ui.set_min_height(40.0);
         if let (Some(replay), Some(state)) = (input.replay, input.state) {
             // Compact OPFOR | ELAPSED CLOCK | BLUFOR pill
@@ -277,24 +284,32 @@ fn draw_mobile_bar(ui: &mut Ui, input: &mut TopHudInput<'_>) {
                     .size(12.5)
                     .color(theme::TEXT),
             );
+            ui.label(
+                RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
+                    .monospace()
+                    .size(11.0)
+                    .color(theme::MUTED),
+            );
         }
 
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui
-                .add(theme::tile(
-                    *input.active_popup == TopPopup::MobileOpen,
-                    "OPEN",
-                    vec2(58.0, 40.0),
-                ))
-                .clicked()
-            {
-                *input.active_popup = if *input.active_popup == TopPopup::MobileOpen {
-                    TopPopup::None
-                } else {
-                    TopPopup::MobileOpen
-                };
-            }
-        });
+        if input.replay.is_some() {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add(theme::tile(
+                        *input.active_popup == TopPopup::MobileOpen,
+                        "OPEN",
+                        vec2(58.0, 40.0),
+                    ))
+                    .clicked()
+                {
+                    *input.active_popup = if *input.active_popup == TopPopup::MobileOpen {
+                        TopPopup::None
+                    } else {
+                        TopPopup::MobileOpen
+                    };
+                }
+            });
+        }
     });
 }
 

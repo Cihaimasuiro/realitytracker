@@ -594,13 +594,16 @@ fn empty_landing_screen_renders_cleanly_without_clipping_across_viewports() {
         step_frame(&ctx, &mut app, screen, 0.1, vec![]);
         step_frame(&ctx, &mut app, screen, 0.2, vec![]);
 
-        // Dead timeline bar must remain hidden when no replay is loaded
+        // Dead timeline bar AND redundant top header bar must remain hidden on empty home screen
         assert!(
             app.last_dock_rect.is_none(),
             "{name}: bottom timeline must be hidden on empty lobby"
         );
+        assert!(
+            app.last_top_bar_rect.is_none(),
+            "{name}: redundant top header bar must be hidden on empty home screen"
+        );
 
-        let top = app.last_top_bar_rect.expect("top bar");
         let card = app.last_lobby_card_rect.expect("empty lobby briefing card");
         let cta = app.last_lobby_cta_rect.expect("primary CTA row");
         let safe_bottom = screen.bottom() - insets.bottom;
@@ -610,22 +613,30 @@ fn empty_landing_screen_renders_cleanly_without_clipping_across_viewports() {
             "{name}: lobby card horizontal bounds ({card:?}) exceeded safe width"
         );
         assert!(
-            card.top() >= top.bottom() - 1.0,
-            "{name}: lobby card top ({}) clipped under top bar ({})",
+            card.top() >= insets.top - 0.5,
+            "{name}: lobby content top ({}) clipped into SafeInsets.top ({})",
             card.top(),
-            top.bottom()
+            insets.top
         );
         assert!(
             cta.bottom() <= safe_bottom + 0.5,
             "{name}: primary CTA row bottom ({}) clipped past safe_bottom ({safe_bottom})",
             cta.bottom()
         );
-        // On full-height desktop and portrait phone, the entire card fits without needing scroll
+        // On full-height desktop and portrait phone, the entire home workspace fits without clipping
         if screen.height() >= 600.0 {
             assert!(
                 card.bottom() <= safe_bottom + 0.5,
-                "{name}: full lobby card bottom ({}) clipped past safe_bottom ({safe_bottom})",
+                "{name}: full home workspace bottom ({}) clipped past safe_bottom ({safe_bottom})",
                 card.bottom()
+            );
+        }
+        // Desktop home screen uses an asymmetric left-aligned utility layout (not a dead-centered modal)
+        if name == "desktop_1440x900" {
+            assert!(
+                card.center().x < screen.center().x - 40.0,
+                "desktop home workspace ({card:?}) should sit asymmetrically left of center ({})",
+                screen.center().x
             );
         }
     }
