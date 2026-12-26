@@ -880,15 +880,20 @@ fn draw_hover_tooltip(
             } else {
                 "INCAP/DEAD".to_owned()
             };
+            let live_prof = ctx
+                .replay
+                .events
+                .player_combat_profile(pid, Some(ctx.current_tick));
             let grid = world_to_pr_grid(f32::from(p.pos.x), f32::from(p.pos.z), map_size_km)
                 .unwrap_or_else(|| "---".to_owned());
             lines.push((
                 format!(
-                    "{} · {sq} · {} · K/D {}/{} · {status} · {grid}",
+                    "{} · {sq} · {} · K/D {}/{} · REV {} · {status} · {grid}",
                     p.team.label(),
                     short_kit(&p.kit),
                     p.kills,
-                    p.deaths
+                    p.deaths,
+                    live_prof.revives_given
                 ),
                 theme::TEXT,
                 false,
@@ -1681,11 +1686,11 @@ fn draw_kill_and_revive_effects(
                     Stroke::new(2.2, theme::OPFOR_RED),
                 );
 
-                // Midpoint opaque forensic label
+                // Midpoint opaque forensic label (humanized weapon name)
                 let from_grid = world_to_pr_grid(f32::from(ap.x), f32::from(ap.z), map_size_km)
                     .unwrap_or_else(|| "---".to_owned());
                 let weap = if kill.has_weapon() {
-                    format!(" [{}]", kill.weapon)
+                    format!(" [{}]", ctx.catalog.weapon_display_name(&kill.weapon))
                 } else {
                     String::new()
                 };
@@ -2466,8 +2471,40 @@ fn paint_atlas_sprite(
 
 #[must_use]
 pub fn short_kit(kit: &str) -> String {
-    if kit.is_empty() {
-        return "Infantry".to_owned();
+    if kit.trim().is_empty() {
+        return "INFANTRY".to_owned();
     }
-    kit.split('_').nth(1).unwrap_or(kit).to_ascii_uppercase()
+    let role = kit
+        .split('_')
+        .nth(1)
+        .unwrap_or(kit)
+        .trim()
+        .to_ascii_lowercase();
+    match role.as_str() {
+        "aa" => "AA".to_owned(),
+        "aiat" => "AT / AA".to_owned(),
+        "arg1" | "marksman" => "MARKSMAN".to_owned(),
+        "assault" => "GRENADIER".to_owned(),
+        "at" => "AT".to_owned(),
+        "camera" => "COMMANDER".to_owned(),
+        "civilian" => "CIVILIAN".to_owned(),
+        "engineer" => "ENGINEER".to_owned(),
+        "insurgent1" | "insurgent2" | "insurgent3" | "insurgent4" => "INSURGENT".to_owned(),
+        "medic" => "MEDIC".to_owned(),
+        "mg" => "MG".to_owned(),
+        "ninja" => "SPEC OPS".to_owned(),
+        "officer" => "OFFICER".to_owned(),
+        "pilot" => "PILOT".to_owned(),
+        "rifleman" => "RIFLEMAN".to_owned(),
+        "riflemanap" => "RIFLEMAN AP".to_owned(),
+        "riflemanat" => "RIFLEMAN AT".to_owned(),
+        "sapper" => "SAPPER".to_owned(),
+        "sniper" => "SNIPER".to_owned(),
+        "specialist" => "SPECIALIST".to_owned(),
+        "spotter" => "SPOTTER".to_owned(),
+        "support" => "SUPPORT".to_owned(),
+        "tanker" => "CREWMAN".to_owned(),
+        "unarmed" => "UNARMED".to_owned(),
+        other => other.replace('_', " ").to_ascii_uppercase(),
+    }
 }

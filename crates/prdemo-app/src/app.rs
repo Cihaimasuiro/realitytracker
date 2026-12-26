@@ -79,6 +79,7 @@ pub struct TrackerApp {
     pub active_tab: InspectorTab,
     pub feed_filter: FeedFilter,
     pub feed_scope: FeedScope,
+    pub destroyed_scope: FeedScope,
     pub feed_query: String,
     pub squad_query: String,
     pub assets_tab: AssetsSubTab,
@@ -103,6 +104,9 @@ pub struct TrackerApp {
     pub last_sheet_rect: Option<Rect>,
     pub last_detail_card_rect: Option<Rect>,
     pub last_first_feed_row_rect: Option<Rect>,
+    pub last_inspector_panel_rect: Option<Rect>,
+    pub last_squad_action_max_x: Option<f32>,
+    pub last_scoreboard_modal_rect: Option<Rect>,
     pub last_lobby_card_rect: Option<Rect>,
     pub last_lobby_cta_rect: Option<Rect>,
 
@@ -212,6 +216,7 @@ impl TrackerApp {
             active_tab,
             feed_filter: FeedFilter::All,
             feed_scope: FeedScope::Live,
+            destroyed_scope: FeedScope::Live,
             feed_query: String::new(),
             squad_query: String::new(),
             assets_tab: AssetsSubTab::Active,
@@ -233,6 +238,9 @@ impl TrackerApp {
             last_sheet_rect: None,
             last_detail_card_rect: None,
             last_first_feed_row_rect: None,
+            last_inspector_panel_rect: None,
+            last_squad_action_max_x: None,
+            last_scoreboard_modal_rect: None,
             last_lobby_card_rect: None,
             last_lobby_cta_rect: None,
             #[cfg(target_os = "android")]
@@ -764,6 +772,9 @@ impl TrackerApp {
         self.last_sheet_rect = None;
         self.last_detail_card_rect = None;
         self.last_first_feed_row_rect = None;
+        self.last_inspector_panel_rect = None;
+        self.last_squad_action_max_x = None;
+        self.last_scoreboard_modal_rect = None;
         self.last_lobby_card_rect = None;
         self.last_lobby_cta_rect = None;
 
@@ -879,6 +890,7 @@ impl TrackerApp {
                         active_tab: &mut self.active_tab,
                         feed_filter: &mut self.feed_filter,
                         feed_scope: &mut self.feed_scope,
+                        destroyed_scope: &mut self.destroyed_scope,
                         feed_query: &mut self.feed_query,
                         squad_query: &mut self.squad_query,
                         assets_tab: &mut self.assets_tab,
@@ -947,6 +959,7 @@ impl TrackerApp {
                         let mut dummy_tab = self.active_tab;
                         let mut dummy_filter = self.feed_filter;
                         let mut dummy_scope = self.feed_scope;
+                        let mut dummy_dscope = self.destroyed_scope;
                         let mut dummy_fq = String::new();
                         let mut dummy_sq = String::new();
                         let mut dummy_at = self.assets_tab;
@@ -961,6 +974,7 @@ impl TrackerApp {
                             active_tab: &mut dummy_tab,
                             feed_filter: &mut dummy_filter,
                             feed_scope: &mut dummy_scope,
+                            destroyed_scope: &mut dummy_dscope,
                             feed_query: &mut dummy_fq,
                             squad_query: &mut dummy_sq,
                             assets_tab: &mut dummy_at,
@@ -1041,6 +1055,7 @@ impl TrackerApp {
                     active_tab: &mut self.active_tab,
                     feed_filter: &mut self.feed_filter,
                     feed_scope: &mut self.feed_scope,
+                    destroyed_scope: &mut self.destroyed_scope,
                     feed_query: &mut self.feed_query,
                     squad_query: &mut self.squad_query,
                     assets_tab: &mut self.assets_tab,
@@ -1062,6 +1077,7 @@ impl TrackerApp {
                 let mut dummy_tab = self.active_tab;
                 let mut dummy_filter = self.feed_filter;
                 let mut dummy_scope = self.feed_scope;
+                let mut dummy_dscope = self.destroyed_scope;
                 let mut dummy_fq = String::new();
                 let mut dummy_sq = String::new();
                 let mut dummy_at = self.assets_tab;
@@ -1076,6 +1092,7 @@ impl TrackerApp {
                     active_tab: &mut dummy_tab,
                     feed_filter: &mut dummy_filter,
                     feed_scope: &mut dummy_scope,
+                    destroyed_scope: &mut dummy_dscope,
                     feed_query: &mut dummy_fq,
                     squad_query: &mut dummy_sq,
                     assets_tab: &mut dummy_at,
@@ -1098,7 +1115,7 @@ impl TrackerApp {
         let mut sb_actions = InspectorActions::default();
         if self.scoreboard_open {
             if let Some(replay) = &self.replay {
-                let (close, acts) = draw_scoreboard_modal(
+                let (close, modal_rect, acts) = draw_scoreboard_modal(
                     ui,
                     screen_rect,
                     self.safe_insets,
@@ -1107,6 +1124,7 @@ impl TrackerApp {
                     self.current_tick,
                     is_mobile,
                 );
+                self.last_scoreboard_modal_rect = modal_rect;
                 if close {
                     self.scoreboard_open = false;
                 }
@@ -1115,6 +1133,8 @@ impl TrackerApp {
         }
 
         self.last_first_feed_row_rect = insp_actions.first_feed_row_rect;
+        self.last_inspector_panel_rect = insp_actions.inspector_panel_rect;
+        self.last_squad_action_max_x = insp_actions.squad_action_max_x;
         self.apply_inspector_actions(insp_actions);
         self.apply_inspector_actions(desktop_card_actions);
         self.apply_inspector_actions(sb_actions);

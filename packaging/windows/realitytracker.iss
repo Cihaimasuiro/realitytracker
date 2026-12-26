@@ -4,7 +4,7 @@
 ; Start Menu & optional Desktop shortcuts, and `.PRdemo` file association.
 
 #ifndef AppVersion
-  #define AppVersion "2.1.0"
+  #define AppVersion "2.1.1"
 #endif
 #ifndef BinPath
   #define BinPath "..\..\target\release\realitytracker.exe"

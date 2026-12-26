@@ -5,11 +5,12 @@ use std::path::PathBuf;
 
 use eframe::egui::{pos2, Context, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect};
 use prdemo_app::camera::FollowTarget;
-use prdemo_app::canvas::Selection;
+use prdemo_app::canvas::{short_kit, Selection};
 use prdemo_app::cli::LaunchArgs;
 use prdemo_app::hud_top::TopPopup;
 use prdemo_app::inspector::{format_kill_feed_entry, FeedFilter, FeedScope, InspectorTab};
 use prdemo_app::{theme, SafeInsets, TrackerApp};
+use prdemo_assets::AssetCatalog;
 use prdemo_core::{KillEvent, Replay, Team};
 
 const DESKTOP: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1440.0, 900.0));
@@ -628,7 +629,9 @@ fn empty_landing_screen_renders_cleanly_without_clipping_across_viewports() {
 
 #[test]
 fn feed_live_scope_prevents_spoilers_and_formats_suicides_cleanly() {
-    // Self-kill formatting omits `[?]` and tags SUICIDE
+    let catalog = AssetCatalog::load_embedded().expect("embedded catalog");
+
+    // Self-kill formatting omits `[?]` and redundant `(suicide)` suffix
     let suicide = KillEvent {
         tick: 100,
         attacker_id: 7,
@@ -644,10 +647,39 @@ fn feed_live_scope_prevents_spoilers_and_formats_suicides_cleanly() {
         distance_m: Some(0),
         is_teamkill: true,
     };
-    let (tag, text) = format_kill_feed_entry(&suicide);
+    let (tag, text) = format_kill_feed_entry(&suicide, &catalog);
     assert_eq!(tag, "SUICIDE");
-    assert_eq!(text, "nico_the_dude (suicide)");
+    assert_eq!(text, "nico_the_dude");
     assert!(!text.contains("[?]"));
+    assert!(!text.contains("(suicide)"));
+
+    // Humanized PR weapon display names + clean `(384m)` distance separation
+    let kill = KillEvent {
+        tick: 150,
+        attacker_id: 1,
+        attacker_name: "Alpha".to_owned(),
+        attacker_team: Team::Blufor,
+        attacker_squad: 1,
+        attacker_pos: None,
+        victim_id: 2,
+        victim_name: "prototype001".to_owned(),
+        victim_team: Team::Opfor,
+        victim_pos: None,
+        weapon: "uslmg_m249elcandeployed".to_owned(),
+        distance_m: Some(384),
+        is_teamkill: false,
+    };
+    let (ktag, ktext) = format_kill_feed_entry(&kill, &catalog);
+    assert_eq!(ktag, "KILL");
+    assert!(
+        ktext.contains("[M249 Elcan Deployed]") && ktext.contains("prototype001 (384m)"),
+        "expected humanized weapon & separated distance, got: {ktext}"
+    );
+
+    // Uppercase multi-word kit role labels
+    assert_eq!(short_kit(""), "INFANTRY");
+    assert_eq!(short_kit("us_riflemanat"), "RIFLEMAN AT");
+    assert_eq!(short_kit("gb_specialist_alt"), "SPECIALIST");
 
     // Live scope at tick 1 hides future kills (spoiler-free default!)
     let ctx = setup_ctx();
@@ -661,5 +693,48 @@ fn feed_live_scope_prevents_spoilers_and_formats_suicides_cleanly() {
     assert!(
         app.last_first_feed_row_rect.is_none(),
         "LIVE feed at tick 1 must not spoil future kills"
+    );
+}
+
+#[test]
+fn squads_zero_right_edge_clipping_and_scoreboard_fit_desktop() {
+    let ctx = setup_ctx();
+    let mut app = TrackerApp::headless(LaunchArgs::default()).expect("headless app");
+    let replay = load_demo("examples/tracker_2021_06_24_14_37_43_kashan_desert_gpm_cq_128.PRdemo");
+    app.install_replay("kashan_desert".to_owned(), replay, Some(&ctx));
+    app.seek_to_tick(2500);
+    app.active_tab = InspectorTab::Squads;
+
+    // Verify SQUADS [P]/[F] controls stay strictly inside inspector right edge on Desktop AND Tablet
+    for screen in [
+        DESKTOP,
+        Rect::from_min_max(pos2(0.0, 0.0), pos2(768.0, 1024.0)),
+    ] {
+        step_frame(&ctx, &mut app, screen, 0.0, vec![]);
+        step_frame(&ctx, &mut app, screen, 0.1, vec![]);
+        let panel = app.last_inspector_panel_rect.expect("inspector panel rect");
+        let max_btn_x = app
+            .last_squad_action_max_x
+            .expect("squad [P]/[F] button right edge");
+        assert!(
+            max_btn_x <= panel.right() - 2.0,
+            "SQUADS [F] button right edge ({max_btn_x}) clipped against inspector panel right ({}) on {screen:?}",
+            panel.right()
+        );
+    }
+
+    // Verify fixed-column Match Scoreboard modal fits cleanly inside 1440x900
+    app.scoreboard_open = true;
+    step_frame(&ctx, &mut app, DESKTOP, 0.2, vec![]);
+    step_frame(&ctx, &mut app, DESKTOP, 0.3, vec![]);
+    let sb = app
+        .last_scoreboard_modal_rect
+        .expect("scoreboard modal rect");
+    assert!(
+        sb.left() >= DESKTOP.left()
+            && sb.right() <= DESKTOP.right()
+            && sb.top() >= DESKTOP.top()
+            && sb.bottom() <= DESKTOP.bottom(),
+        "scoreboard modal ({sb:?}) must fit cleanly inside 1440x900"
     );
 }

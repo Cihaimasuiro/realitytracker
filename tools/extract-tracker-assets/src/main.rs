@@ -56,6 +56,8 @@ struct AssetsManifest {
     atlas_height: u32,
     atlas: BTreeMap<String, AtlasRect>,
     vehicles: BTreeMap<String, VehicleAssetEntry>,
+    #[serde(default)]
+    weapons: BTreeMap<String, String>,
     kits: BTreeMap<String, String>,
     maps: BTreeMap<String, MapAssetEntry>,
 }
@@ -330,6 +332,7 @@ fn scan_all_pr_pcos(mod_dir: &Path) -> HashMap<String, (String, String, String)>
 
 fn is_known_special_pco(tpl: &str) -> bool {
     tpl.starts_with("deployable_")
+        || tpl == "insurgent_hideout"
         || tpl.contains("_acv_")
         || tpl.contains("_carrier_")
         || tpl.contains("_lpd_atc")
@@ -341,6 +344,124 @@ fn is_known_special_pco(tpl: &str) -> bool {
         || tpl.ends_with("_bipod")
         || tpl == "usaa_m45quad"
         || tpl == "mg_vehicle"
+}
+
+/// Loads English localization entries (`KEY   Value`) from PR:BF2 UTF-16LE `.utxt` files.
+fn load_english_localization(mod_dir: &Path) -> HashMap<String, String> {
+    let mut loc = HashMap::new();
+    let loc_dir = mod_dir.join("localization").join("english");
+    for fname in ["pr.utxt", "prvehicles.utxt", "z_bf2.utxt"] {
+        let Ok(bytes) = fs::read(loc_dir.join(fname)) else {
+            continue;
+        };
+        let body = if bytes.starts_with(&[0xFF, 0xFE]) {
+            &bytes[2..]
+        } else {
+            &bytes[..]
+        };
+        let (pairs, _) = body.as_chunks::<2>();
+        let units: Vec<u16> = pairs
+            .iter()
+            .map(|&[lo, hi]| u16::from_le_bytes([lo, hi]))
+            .collect();
+        let text = String::from_utf16_lossy(&units);
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if let Some(ws_idx) = trimmed.find(|c: char| c.is_ascii_whitespace()) {
+                let key = trimmed[..ws_idx].trim().to_ascii_lowercase();
+                let val = trimmed[ws_idx..].trim();
+                if !key.is_empty() && !val.is_empty() {
+                    loc.entry(key).or_insert_with(|| val.to_owned());
+                }
+            }
+        }
+    }
+    loc
+}
+
+/// Scans EVERY `GenericFireArm` `.tweak` across weapons/vehicles/common archives plus English `.utxt`
+/// localization to build a clean lowercase `weapon_template -> readable display name` catalog.
+fn scan_all_pr_weapons(mod_dir: &Path, loc: &HashMap<String, String>) -> BTreeMap<String, String> {
+    let mut out: BTreeMap<String, String> = BTreeMap::new();
+    for zname in [
+        "objects_weapons_server.zip",
+        "objects_vehicles_server.zip",
+        "objects_common_server.zip",
+    ] {
+        let zp = mod_dir.join("content").join(zname);
+        let Ok(file) = File::open(&zp) else { continue };
+        let Ok(mut zip) = ZipArchive::new(file) else {
+            continue;
+        };
+        let names: Vec<String> = (0..zip.len())
+            .filter_map(|i| {
+                zip.by_index(i)
+                    .ok()
+                    .and_then(|f| f.name().ok().map(|s| s.into_owned()))
+            })
+            .filter(|n| n.to_ascii_lowercase().ends_with(".tweak"))
+            .collect();
+
+        for name in names {
+            let Ok(bytes) = read_zip_entry(&mut zip, &name) else {
+                continue;
+            };
+            let text = String::from_utf8_lossy(&bytes);
+            let mut cur: Option<String> = None;
+            for line in text.lines() {
+                let ls = line.trim();
+                if ls.is_empty() || ls.starts_with("rem ") || ls.starts_with("REM ") {
+                    continue;
+                }
+                let low = ls.to_ascii_lowercase();
+                if low.starts_with("objecttemplate.create genericfirearm ")
+                    || low.starts_with("objecttemplate.activesafe genericfirearm ")
+                {
+                    cur = ls.split_whitespace().nth(2).map(|s| s.to_ascii_lowercase());
+                } else if low.starts_with("objecttemplate.create ")
+                    || low.starts_with("objecttemplate.activesafe ")
+                {
+                    cur = None;
+                } else if let Some(ref tpl) = cur {
+                    if low.starts_with("objecttemplate.weaponhud.hudname ") {
+                        if let Some(raw_val) =
+                            ls.split_once(' ').map(|x| x.1.trim().trim_matches('"'))
+                        {
+                            if !raw_val.is_empty() {
+                                let resolved = loc
+                                    .get(&raw_val.to_ascii_lowercase())
+                                    .map(String::as_str)
+                                    .unwrap_or(raw_val);
+                                let up = resolved.to_ascii_uppercase();
+                                if !up.starts_with("KILLMESSAGE_")
+                                    && !up.starts_with("HUD_")
+                                    && !up.starts_with("WEAPON_")
+                                    && !resolved.eq_ignore_ascii_case("empty")
+                                {
+                                    out.insert(tpl.clone(), resolved.to_owned());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Supplement with official localization `killmessage_weapon_<tpl>` / `weapon_name_<tpl>` entries
+    for (k, v) in loc {
+        for prefix in ["killmessage_weapon_", "weapon_name_"] {
+            if let Some(tpl) = k.strip_prefix(prefix) {
+                if !tpl.is_empty() && !v.is_empty() {
+                    out.entry(tpl.to_owned()).or_insert_with(|| v.clone());
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Deterministic semantic icon resolver for PR:BF2 templates whose `.tweak` sets `empty.tga`
@@ -413,17 +534,25 @@ fn resolve_semantic_minimap_icon(
         };
         return (key.to_owned(), Some("Command Post (ACV)"));
     }
-    if (tpl.starts_with("deployable_bunker")
-        || tpl.starts_with("deployable_commandpost")
-        || tpl.starts_with("deployable_firebase")
-        || tpl.starts_with("deployable_pillbox")
-        || tpl.starts_with("deployable_foxhole"))
+    if (tpl.starts_with("deployable_insurgent_hideout") || tpl == "insurgent_hideout")
         && sprites.contains_key("bunker_mini_white")
     {
-        return (
-            "bunker_mini_white".to_owned(),
-            Some("Bunker / Fortification"),
-        );
+        return ("bunker_mini_white".to_owned(), Some("Insurgent Hideout"));
+    }
+    if tpl.starts_with("deployable_firebase") && sprites.contains_key("bunker_mini_white") {
+        return ("bunker_mini_white".to_owned(), Some("Firebase"));
+    }
+    if tpl.starts_with("deployable_commandpost") && sprites.contains_key("bunker_mini_white") {
+        return ("bunker_mini_white".to_owned(), Some("Command Post / FOB"));
+    }
+    if tpl.starts_with("deployable_foxhole") && sprites.contains_key("bunker_mini_white") {
+        return ("bunker_mini_white".to_owned(), Some("Foxhole"));
+    }
+    if tpl.starts_with("deployable_pillbox") && sprites.contains_key("bunker_mini_white") {
+        return ("bunker_mini_white".to_owned(), Some("Pillbox"));
+    }
+    if tpl.starts_with("deployable_bunker") && sprites.contains_key("bunker_mini_white") {
+        return ("bunker_mini_white".to_owned(), Some("Bunker"));
     }
     if tpl == "obj_staticvehicle_type95" {
         return ("mini_aav_medium".to_owned(), Some("Type 95 AA (Static)"));
@@ -496,11 +625,13 @@ fn infer_vehicle_category(tpl: &str, mini: &str) -> &'static str {
     if mini.starts_with("mini_tnk_") || mini.starts_with("mini_tank_") {
         return "Armor / MBT";
     }
-    if mini.starts_with("mini_ifv_") {
-        return "IFV";
-    }
-    if mini.starts_with("mini_apc_") {
-        return "APC";
+    if mini.starts_with("mini_ifv_")
+        || mini.starts_with("mini_apc_")
+        || tpl.contains("_ifv_")
+        || tpl.contains("_apc_")
+        || (mini.starts_with("mini_box_") && mini != "mini_box_logi")
+    {
+        return "APC / IFV";
     }
     if mini.starts_with("mini_rec_") {
         return "Recon";
@@ -511,7 +642,6 @@ fn infer_vehicle_category(tpl: &str, mini: &str) -> &'static str {
     if mini.starts_with("mini_jep_")
         || mini.starts_with("mini_tec_")
         || mini.starts_with("mini_civ_")
-        || mini.starts_with("mini_box_")
     {
         return "Light Vehicle";
     }
@@ -763,7 +893,9 @@ fn build_atlas_and_manifest(
         }
     }
 
-    // 3. Build unified vehicles catalog: full PR `.tweak`/`.con` PCO scan + baseline + curated v1.9.0.1 fallbacks
+    // 3. Build unified vehicles + weapons catalogs from full PR `.tweak`/`.con` + `.utxt` localization
+    let loc = load_english_localization(mod_dir);
+    let weapons = scan_all_pr_weapons(mod_dir, &loc);
     let pr_tweak_info = scan_all_pr_pcos(mod_dir);
     let mut vehicles: BTreeMap<String, VehicleAssetEntry> = BTreeMap::new();
     for (tpl, v) in baseline_vehicles {
@@ -925,6 +1057,7 @@ fn build_atlas_and_manifest(
         atlas_height: atlas_img.height,
         atlas: atlas_rects,
         vehicles,
+        weapons,
         kits,
         maps,
     };
@@ -948,10 +1081,11 @@ fn build_atlas_and_manifest(
         markers_added,
     );
     println!(
-        "Manifest generated: {} ({:.1} KB, {} vehicles, {} kits, {} maps)",
+        "Manifest generated: {} ({:.1} KB, {} vehicles, {} weapons, {} kits, {} maps)",
         manifest_path.display(),
         manifest_bytes.len() as f64 / 1024.0,
         manifest.vehicles.len(),
+        manifest.weapons.len(),
         manifest.kits.len(),
         manifest.maps.len(),
     );

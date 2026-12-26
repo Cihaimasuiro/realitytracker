@@ -1,12 +1,14 @@
 //! Docked collapsible Right Inspector (Desktop), 100% opaque `#080B0E` Bottom Sheet (Mobile),
-//! Desktop Bottom-Left & Mobile Selected-Entity Tactical Cards (with Vehicle Crew, Player Combat
-//! Profile, Projectile Launch Forensics), and BF5/BF6 `Tab` Match Scoreboard Modal.
+//! Desktop Bottom-Left & Mobile Selected-Entity Tactical Cards (with brightened vehicle silhouettes,
+//! unified live-at-tick K/D, clickable crew chips, `-5s` combat log & projectile launch forensics),
+//! and fixed-column BF5/BF6 `Tab` Match Scoreboard Modal.
 
 use std::collections::BTreeSet;
 
 use eframe::egui::{
-    pos2, vec2, Align, Area, Color32, CornerRadius, Frame, Id, Image, Layout, Margin, Order, Rect,
-    RichText, ScrollArea, Sense, Slider, Stroke, TextEdit, TextureId, Ui,
+    pos2, text::LayoutJob, vec2, Align, Align2, Area, Color32, CornerRadius, FontId, Frame, Id,
+    Image, Layout, Margin, Order, Rect, RichText, ScrollArea, Sense, Slider, Stroke, StrokeKind,
+    TextEdit, TextFormat, TextureId, Ui,
 };
 use prdemo_assets::AssetCatalog;
 use prdemo_core::{world_to_pr_grid, KillEvent, Replay, Team, WorldState};
@@ -15,6 +17,13 @@ use crate::camera::FollowTarget;
 use crate::canvas::{short_kit, KillLineMode, LayerSettings, Selection, TrailMode};
 use crate::safe_insets::SafeInsets;
 use crate::theme;
+
+/// Subtle muted color for timestamps, dividers, and secondary tags.
+const TIMESTAMP_MUTED: Color32 = Color32::from_rgb(0x7A, 0x84, 0x90);
+/// Subtle cool-silver color for weapon tags in FEED & Combat Log.
+const WEAPON_TAG_COLOR: Color32 = Color32::from_rgb(0xA8, 0xB5, 0xC4);
+/// Subtle dark framed card fill behind top-down vehicle silhouettes.
+const SILHOUETTE_BG: Color32 = Color32::from_rgb(0x14, 0x1A, 0x22);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum InspectorTab {
@@ -67,6 +76,8 @@ pub struct InspectorActions {
     pub toggle_scoreboard: bool,
     pub toggle_trail_for_selection: bool,
     pub close_mobile_sheet: bool,
+    pub inspector_panel_rect: Option<Rect>,
+    pub squad_action_max_x: Option<f32>,
     pub sheet_rect: Option<Rect>,
     pub detail_card_rect: Option<Rect>,
     pub first_feed_row_rect: Option<Rect>,
@@ -81,6 +92,7 @@ pub struct InspectorState<'a> {
     pub active_tab: &'a mut InspectorTab,
     pub feed_filter: &'a mut FeedFilter,
     pub feed_scope: &'a mut FeedScope,
+    pub destroyed_scope: &'a mut FeedScope,
     pub feed_query: &'a mut String,
     pub squad_query: &'a mut String,
     pub assets_tab: &'a mut AssetsSubTab,
@@ -93,23 +105,24 @@ pub struct InspectorState<'a> {
     pub is_mobile: bool,
 }
 
-/// Formats a kill event cleanly: self-kills as `SUICIDE`, omitting `[?]` when weapon is absent.
+/// Formats a kill event cleanly with humanized weapon names, clean `SUICIDE` label (no duplicate
+/// `(suicide)` suffix), and parenthesized distances (`(384m)`).
 #[must_use]
-pub fn format_kill_feed_entry(k: &KillEvent) -> (&'static str, String) {
-    if k.is_suicide() {
-        let text = if k.has_weapon() {
-            format!("{} [{}] (suicide)", k.victim_name, k.weapon)
-        } else {
-            format!("{} (suicide)", k.victim_name)
-        };
-        return ("SUICIDE", text);
-    }
-    let tag = if k.is_teamkill { "TK" } else { "KILL" };
-    let weap = if k.has_weapon() {
-        format!(" [{}]", k.weapon)
+pub fn format_kill_feed_entry(k: &KillEvent, catalog: &AssetCatalog) -> (&'static str, String) {
+    let weap_name = if k.has_weapon() {
+        catalog.weapon_display_name(&k.weapon)
     } else {
         String::new()
     };
+    let weap = if weap_name.is_empty() {
+        String::new()
+    } else {
+        format!(" [{weap_name}]")
+    };
+    if k.is_suicide() {
+        return ("SUICIDE", format!("{}{weap}", k.victim_name));
+    }
+    let tag = if k.is_teamkill { "TK" } else { "KILL" };
     let dist = k.distance_m.map(|d| format!(" ({d}m)")).unwrap_or_default();
     (
         tag,
@@ -117,10 +130,22 @@ pub fn format_kill_feed_entry(k: &KillEvent) -> (&'static str, String) {
     )
 }
 
-/// Renders the docked Desktop right panel (`zero floating jQuery popups`).
+/// Brightened high-contrast faction tint for vehicle silhouettes over dark `#141A22` card backdrops.
+#[must_use]
+fn brighten_team_tint(team: Team) -> Color32 {
+    let base = theme::team_color(team);
+    let mix = |c: u8, hi: u8| ((u16::from(c) * 55 + u16::from(hi) * 45) / 100) as u8;
+    Color32::from_rgb(
+        mix(base.r(), 0xF5),
+        mix(base.g(), 0xF7),
+        mix(base.b(), 0xFA),
+    )
+}
+
+/// Renders the docked Desktop right panel (zero floating jQuery popups).
 pub fn draw_desktop_inspector(ui: &mut Ui, st: &mut InspectorState<'_>) -> InspectorActions {
     let mut actions = InspectorActions::default();
-    Frame::NONE
+    let frame_resp = Frame::NONE
         .fill(theme::SURFACE)
         .stroke(Stroke::new(1.0, theme::HAIRLINE))
         .corner_radius(CornerRadius::ZERO)
@@ -130,6 +155,7 @@ pub fn draw_desktop_inspector(ui: &mut Ui, st: &mut InspectorState<'_>) -> Inspe
             ui.add_space(6.0);
             draw_tab_body(ui, st, &mut actions);
         });
+    actions.inspector_panel_rect = Some(frame_resp.response.rect);
     actions
 }
 
@@ -147,13 +173,13 @@ pub fn draw_desktop_entity_card(
         return actions;
     }
 
-    let card_w = (canvas_rect.width() - 24.0).clamp(260.0, 340.0);
-    let max_h = (canvas_rect.height() * 0.44).clamp(130.0, 290.0);
+    let card_w = (canvas_rect.width() - 24.0).clamp(270.0, 356.0);
+    let max_h = (canvas_rect.height() * 0.46).clamp(140.0, 310.0);
     let anchor_pos = pos2(canvas_rect.left() + 10.0, canvas_rect.bottom() - 10.0);
 
     let resp = Area::new(Id::unique("desktop_entity_card"))
         .order(Order::Foreground)
-        .pivot(eframe::egui::Align2::LEFT_BOTTOM)
+        .pivot(Align2::LEFT_BOTTOM)
         .fixed_pos(anchor_pos)
         .constrain_to(canvas_rect.shrink(6.0))
         .show(ui.ctx(), |ui| {
@@ -235,6 +261,7 @@ pub fn draw_mobile_sheet(
         });
 
     actions.sheet_rect = Some(area.response.rect);
+    actions.inspector_panel_rect = Some(area.response.rect);
     actions
 }
 
@@ -259,11 +286,11 @@ pub fn draw_mobile_entity_card(
     let safe_left = safe_insets.safe_left_x(screen_rect) + 8.0;
     let safe_right = safe_insets.safe_right_x(screen_rect) - 8.0;
     let card_w = (safe_right - safe_left).max(200.0);
-    let max_h = (max_bottom - safe_top).clamp(80.0, 170.0);
+    let max_h = (max_bottom - safe_top).clamp(80.0, 175.0);
 
     let resp = Area::new(Id::unique("mobile_entity_card"))
         .order(Order::Foreground)
-        .pivot(eframe::egui::Align2::LEFT_BOTTOM)
+        .pivot(Align2::LEFT_BOTTOM)
         .fixed_pos(pos2(safe_left, max_bottom))
         .constrain_to(Rect::from_min_max(
             pos2(safe_left, safe_top),
@@ -305,10 +332,18 @@ fn draw_entity_card_contents(
             ui.horizontal(|ui| {
                 if let (Some(tex), Some(sil_key)) = (st.atlas_tex, meta.hud_silhouette) {
                     if let Some(([u0, v0], [u1, v1], w, h)) = st.catalog.sprite_uv(sil_key) {
-                        let img = Image::new((tex, vec2(w as f32 * 0.72, h as f32 * 0.72)))
-                            .uv(Rect::from_min_max(pos2(u0, v0), pos2(u1, v1)))
-                            .tint(theme::team_color(v.team));
-                        ui.add(img);
+                        // Subtle framed `#141A22` icon box + brightened faction tint for crisp hull contrast
+                        Frame::NONE
+                            .fill(SILHOUETTE_BG)
+                            .stroke(Stroke::new(1.0, theme::HAIRLINE))
+                            .corner_radius(CornerRadius::ZERO)
+                            .inner_margin(Margin::symmetric(5, 3))
+                            .show(ui, |ui| {
+                                let img = Image::new((tex, vec2(w as f32 * 0.78, h as f32 * 0.78)))
+                                    .uv(Rect::from_min_max(pos2(u0, v0), pos2(u1, v1)))
+                                    .tint(brighten_team_tint(v.team));
+                                ui.add(img);
+                            });
                     }
                 }
                 ui.vertical(|ui| {
@@ -412,7 +447,11 @@ fn draw_entity_card_contents(
                 );
                 return;
             };
-            let prof = replay.events.player_combat_profile(pid, None);
+            // Unified live-at-tick stats (matches Hover Tooltip & Match Scoreboard 100%)
+            let live_prof = replay
+                .events
+                .player_combat_profile(pid, Some(st.current_tick));
+            let full_prof = replay.events.player_combat_profile(pid, None);
             let sl = if p.is_squad_leader { "SL " } else { "" };
             ui.horizontal(|ui| {
                 ui.label(
@@ -443,17 +482,28 @@ fn draw_entity_card_contents(
                 .size(10.5)
                 .color(theme::MUTED),
             );
-            ui.label(
-                RichText::new(format!(
-                    "K {}  ·  D {}  ·  REV {}  ·  TK {}",
-                    prof.kills, prof.deaths, prof.revives_given, prof.teamkills
-                ))
-                .monospace()
-                .size(11.0)
-                .color(theme::TEXT),
-            );
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "K {} · D {} · REV {} · TK {}",
+                        p.kills, p.deaths, live_prof.revives_given, live_prof.teamkills
+                    ))
+                    .monospace()
+                    .size(11.0)
+                    .color(theme::TEXT),
+                );
+                if i32::from(p.kills) != full_prof.kills as i32
+                    || i32::from(p.deaths) != full_prof.deaths as i32
+                {
+                    ui.label(
+                        RichText::new(format!("(Match: {}/{})", full_prof.kills, full_prof.deaths))
+                            .monospace()
+                            .size(10.0)
+                            .color(TIMESTAMP_MUTED),
+                    );
+                }
+            });
 
-            // Clickable vehicle chip if player is inside a vehicle
             if p.vehicle_id >= 0 {
                 if let Some(v) = world.vehicles.get(&p.vehicle_id) {
                     let meta = st.catalog.vehicle_meta(&v.template);
@@ -502,51 +552,104 @@ fn draw_entity_card_contents(
                 }
             });
 
-            // Combat Profile: scrollable Kills & Deaths ("Where was I shot from?" -5s replay!)
-            if !is_mobile && !prof.kill_event_indices.is_empty() {
+            // Combat Profile Log: humanized weapons, `(384m)` distance, extra vertical padding,
+            // and muted dimming for future events after `current_tick`.
+            if !is_mobile && !full_prof.kill_event_indices.is_empty() {
                 ui.add_space(6.0);
                 theme::section_header(ui, "COMBAT LOG (CLICK DEATH = -5s REPLAY)");
-                ui.add_space(2.0);
+                ui.add_space(3.0);
                 ScrollArea::vertical()
                     .id_salt("card_player_combat_log")
-                    .max_height(110.0)
+                    .max_height(118.0)
                     .show(ui, |ui| {
-                        for &k_idx in prof.kill_event_indices.iter().rev() {
+                        let log_w = (ui.available_width() - 10.0).max(160.0);
+                        for &k_idx in full_prof.kill_event_indices.iter().rev() {
                             let Some(k) = replay.events.kills.get(k_idx) else {
                                 continue;
                             };
                             let clock = replay.elapsed_clock_at_tick(k.tick);
+                            let is_future = k.tick > st.current_tick;
                             let is_death = k.victim_id == pid;
-                            let weap = if k.has_weapon() {
-                                format!(" [{}]", k.weapon)
+                            let weap_human = if k.has_weapon() {
+                                st.catalog.weapon_display_name(&k.weapon)
                             } else {
                                 String::new()
                             };
-                            let dist = k.distance_m.map(|d| format!(" {d}m")).unwrap_or_default();
-                            let (lbl, col, pre_roll) = if k.is_suicide() {
-                                (format!("{clock}  SUICIDE{weap}"), theme::WARN_AMBER, 5.0)
+                            let dist = k.distance_m.map(|d| format!(" ({d}m)")).unwrap_or_default();
+
+                            let (tag, subject, active_col, pre_roll) = if k.is_suicide() {
+                                ("SUICIDE", String::new(), theme::WARN_AMBER, 5.0)
                             } else if is_death {
                                 (
-                                    format!("{clock}  SHOT BY {}{weap}{dist}", k.attacker_name),
+                                    "SHOT BY",
+                                    format!(" {}{dist}", k.attacker_name),
                                     theme::OPFOR_RED,
                                     5.0,
                                 )
                             } else {
                                 (
-                                    format!("{clock}  KILLED {}{weap}{dist}", k.victim_name),
+                                    "KILLED",
+                                    format!(" {}{dist}", k.victim_name),
                                     theme::SQUAD_HIGHLIGHT,
                                     3.0,
                                 )
                             };
-                            let btn = ui.add(
-                                eframe::egui::Button::new(
-                                    RichText::new(lbl).monospace().size(10.5).color(col),
-                                )
-                                .fill(theme::INSET)
-                                .stroke(Stroke::new(1.0, theme::HAIRLINE))
-                                .corner_radius(CornerRadius::ZERO)
-                                .min_size(vec2(ui.available_width(), 20.0)),
+
+                            let mut job = LayoutJob::default();
+                            let ts_col = if is_future {
+                                Color32::from_rgb(0x56, 0x5F, 0x6A)
+                            } else {
+                                TIMESTAMP_MUTED
+                            };
+                            let main_col = if is_future {
+                                TIMESTAMP_MUTED
+                            } else {
+                                active_col
+                            };
+                            let weap_col = if is_future {
+                                Color32::from_rgb(0x63, 0x6D, 0x78)
+                            } else {
+                                WEAPON_TAG_COLOR
+                            };
+                            job.append(
+                                &format!("{clock}  "),
+                                0.0,
+                                TextFormat::simple(FontId::monospace(10.5), ts_col),
                             );
+                            job.append(
+                                tag,
+                                0.0,
+                                TextFormat::simple(
+                                    FontId::new(10.0, theme::semibold_family()),
+                                    main_col,
+                                ),
+                            );
+                            if !subject.is_empty() {
+                                job.append(
+                                    &subject,
+                                    0.0,
+                                    TextFormat::simple(FontId::monospace(10.5), main_col),
+                                );
+                            }
+                            if !weap_human.is_empty() {
+                                job.append(
+                                    &format!(" [{weap_human}]"),
+                                    0.0,
+                                    TextFormat::simple(FontId::monospace(10.0), weap_col),
+                                );
+                            }
+
+                            let mut btn = ui.add(
+                                eframe::egui::Button::new(job)
+                                    .fill(theme::INSET)
+                                    .stroke(Stroke::new(1.0, theme::HAIRLINE))
+                                    .corner_radius(CornerRadius::ZERO)
+                                    .wrap()
+                                    .min_size(vec2(log_w, 24.0)),
+                            );
+                            if k.has_weapon() {
+                                btn = btn.on_hover_text(format!("Raw weapon ID: {}", k.weapon));
+                            }
                             if btn.clicked() {
                                 actions.jump_to_kill = Some((k_idx, pre_roll));
                             }
@@ -641,7 +744,7 @@ fn draw_entity_card_contents(
     }
 }
 
-/// Renders the BF5/BF6 `Tab` Full Match Scoreboard Modal (100% opaque `#080B0E`).
+/// Renders the BF5/BF6 `Tab` Full Match Scoreboard Modal with true pixel-aligned fixed columns.
 pub fn draw_scoreboard_modal(
     ui: &mut Ui,
     screen_rect: Rect,
@@ -650,11 +753,10 @@ pub fn draw_scoreboard_modal(
     world: &WorldState,
     current_tick: usize,
     is_mobile: bool,
-) -> (bool, InspectorActions) {
+) -> (bool, Option<Rect>, InspectorActions) {
     let mut close = false;
     let mut actions = InspectorActions::default();
 
-    // Backdrop click-catcher
     Area::new(Id::unique("scoreboard_backdrop"))
         .order(Order::Middle)
         .fixed_pos(screen_rect.min)
@@ -674,8 +776,8 @@ pub fn draw_scoreboard_modal(
     let safe_right = safe_insets.safe_right_x(screen_rect) - 12.0;
     let safe_top = safe_insets.safe_top_y(screen_rect) + 46.0;
     let safe_bottom = safe_insets.safe_bottom_limit(screen_rect) - 12.0;
-    let modal_w = (safe_right - safe_left).clamp(260.0, 920.0);
-    let modal_h = (safe_bottom - safe_top).clamp(180.0, 620.0);
+    let modal_w = (safe_right - safe_left).clamp(260.0, 980.0);
+    let modal_h = (safe_bottom - safe_top).clamp(180.0, 640.0);
     let modal_min = pos2(
         safe_left + ((safe_right - safe_left) - modal_w) * 0.5,
         safe_top + ((safe_bottom - safe_top) - modal_h) * 0.5,
@@ -683,7 +785,7 @@ pub fn draw_scoreboard_modal(
 
     let rows = replay.scoreboard_at_tick(current_tick, world);
 
-    Area::new(Id::unique("scoreboard_foreground"))
+    let area_resp = Area::new(Id::unique("scoreboard_foreground"))
         .order(Order::Foreground)
         .fixed_pos(modal_min)
         .show(ui.ctx(), |ui| {
@@ -720,14 +822,16 @@ pub fn draw_scoreboard_modal(
                 let opfor_rows: Vec<_> = rows.iter().filter(|r| r.team == Team::Opfor).collect();
                 let blufor_rows: Vec<_> = rows.iter().filter(|r| r.team == Team::Blufor).collect();
 
-                let body_h = (modal_h - 80.0).max(100.0);
-                if is_mobile || modal_w < 640.0 {
+                let body_h = (modal_h - 102.0).max(100.0);
+                if is_mobile || modal_w < 700.0 {
                     ScrollArea::vertical()
                         .id_salt("sb_mobile_scroll")
                         .max_height(body_h)
                         .show(ui, |ui| {
+                            let table_w = (modal_w - 38.0).max(220.0);
                             draw_sb_team_table(
                                 ui,
+                                table_w,
                                 &replay.details.opfor_team,
                                 Team::Opfor,
                                 world.tickets_opfor,
@@ -739,6 +843,7 @@ pub fn draw_scoreboard_modal(
                             ui.add_space(10.0);
                             draw_sb_team_table(
                                 ui,
+                                table_w,
                                 &replay.details.blufor_team,
                                 Team::Blufor,
                                 world.tickets_blufor,
@@ -749,7 +854,8 @@ pub fn draw_scoreboard_modal(
                             );
                         });
                 } else {
-                    let col_w = ((modal_w - 42.0) * 0.5).max(200.0);
+                    let col_w = ((modal_w - 40.0) * 0.5).max(300.0);
+                    let table_w = (col_w - 14.0).max(280.0);
                     ui.horizontal_top(|ui| {
                         ui.allocate_ui_with_layout(
                             vec2(col_w, body_h),
@@ -761,6 +867,7 @@ pub fn draw_scoreboard_modal(
                                     .show(ui, |ui| {
                                         draw_sb_team_table(
                                             ui,
+                                            table_w,
                                             &replay.details.opfor_team,
                                             Team::Opfor,
                                             world.tickets_opfor,
@@ -783,6 +890,7 @@ pub fn draw_scoreboard_modal(
                                     .show(ui, |ui| {
                                         draw_sb_team_table(
                                             ui,
+                                            table_w,
                                             &replay.details.blufor_team,
                                             Team::Blufor,
                                             world.tickets_blufor,
@@ -796,15 +904,27 @@ pub fn draw_scoreboard_modal(
                         );
                     });
                 }
+
+                // Compact muted legend explaining scoreboard markers
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(
+                        "* = Squad Leader   ·   Dimmed row = Dead / Incap   ·   Click any row to inspect & locate",
+                    )
+                    .monospace()
+                    .size(10.0)
+                    .color(TIMESTAMP_MUTED),
+                );
             });
         });
 
-    (close, actions)
+    (close, Some(area_resp.response.rect), actions)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn draw_sb_team_table(
     ui: &mut Ui,
+    table_w: f32,
     faction: &str,
     team: Team,
     tickets: i16,
@@ -826,48 +946,210 @@ fn draw_sb_team_table(
         .color(theme::team_color(team)),
     );
     ui.add_space(3.0);
-    ui.label(
-        RichText::new("SQ  PLAYER                  KIT       K   D  REV  TK")
-            .monospace()
-            .size(10.0)
-            .color(theme::MUTED),
+
+    // Fixed pixel-exact column geometry:
+    // [SQ: 34] [PLAYER: flex] [KIT: 94] [K: 30] [D: 30] [REV: 34] [TK: 28]
+    let w_sq = 34.0f32;
+    let w_tk = 28.0f32;
+    let w_rev = 34.0f32;
+    let w_d = 30.0f32;
+    let w_k = 30.0f32;
+    let w_kit = if table_w >= 380.0 { 96.0 } else { 76.0 };
+    let pad = 6.0f32;
+
+    let x_tk_r = table_w - pad;
+    let x_rev_r = x_tk_r - w_tk;
+    let x_d_r = x_rev_r - w_rev;
+    let x_k_r = x_d_r - w_d;
+    let x_kit_l = x_k_r - w_k - w_kit;
+    let x_player_l = pad + w_sq;
+    let player_w = (x_kit_l - x_player_l - 6.0).max(60.0);
+
+    // Header row with subtle hairline bottom divider
+    let hdr_h = 18.0;
+    let (hdr_rect, _) = ui.allocate_exact_size(vec2(table_w, hdr_h), Sense::hover());
+    let hp = ui.painter();
+    hp.rect_filled(hdr_rect, CornerRadius::ZERO, theme::SURFACE);
+    hp.hline(
+        hdr_rect.left()..=hdr_rect.right(),
+        hdr_rect.bottom(),
+        Stroke::new(1.0, theme::POPUP_BORDER),
     );
+    let hfont = FontId::monospace(10.0);
+    let hy = hdr_rect.center().y;
+    hp.text(
+        pos2(hdr_rect.left() + pad, hy),
+        Align2::LEFT_CENTER,
+        "SQ",
+        hfont.clone(),
+        TIMESTAMP_MUTED,
+    );
+    hp.text(
+        pos2(hdr_rect.left() + x_player_l, hy),
+        Align2::LEFT_CENTER,
+        "PLAYER",
+        hfont.clone(),
+        TIMESTAMP_MUTED,
+    );
+    hp.text(
+        pos2(hdr_rect.left() + x_kit_l, hy),
+        Align2::LEFT_CENTER,
+        "KIT",
+        hfont.clone(),
+        TIMESTAMP_MUTED,
+    );
+    for (rx, title) in [(x_k_r, "K"), (x_d_r, "D"), (x_rev_r, "REV"), (x_tk_r, "TK")] {
+        hp.text(
+            pos2(hdr_rect.left() + rx, hy),
+            Align2::RIGHT_CENTER,
+            title,
+            hfont.clone(),
+            TIMESTAMP_MUTED,
+        );
+    }
+
+    let row_h = 22.0;
+    let font_num = FontId::monospace(10.5);
+    let font_name = FontId::proportional(11.5);
+    let font_kit = FontId::monospace(10.0);
+
     for r in rows {
+        let (rect, resp) = ui.allocate_exact_size(vec2(table_w, row_h), Sense::click());
+        let p = ui.painter();
+        let bg = if resp.hovered() {
+            theme::IDLE_TILE
+        } else {
+            theme::INSET
+        };
+        p.rect(
+            rect,
+            CornerRadius::ZERO,
+            bg,
+            Stroke::new(1.0, theme::HAIRLINE),
+            StrokeKind::Inside,
+        );
+
+        let fg = if r.is_alive {
+            theme::TEXT
+        } else {
+            theme::MUTED
+        };
+        let cy = rect.center().y;
+
+        // SQ (+ `*` for Squad Leader)
         let sq = if r.squad == 0 {
             "--".to_owned()
         } else {
             format!("S{}", r.squad)
         };
-        let sl = if r.is_squad_leader { "*" } else { " " };
-        let name: String = r.name.chars().take(20).collect();
-        let kit: String = short_kit(&r.kit).chars().take(8).collect();
-        let line = format!(
-            "{sq}{sl} {name:<20}  {kit:<8} {:>3} {:>3}  {:>3} {:>3}",
-            r.kills, r.deaths, r.revives, r.teamkills
+        let sl = if r.is_squad_leader { "*" } else { "" };
+        p.text(
+            pos2(rect.left() + pad, cy),
+            Align2::LEFT_CENTER,
+            format!("{sq}{sl}"),
+            font_num.clone(),
+            if r.is_squad_leader {
+                theme::SELECTED_ACCENT
+            } else {
+                TIMESTAMP_MUTED
+            },
         );
-        let btn = ui.add(
-            eframe::egui::Button::new(RichText::new(line).monospace().size(10.5).color(
-                if r.is_alive {
-                    theme::TEXT
-                } else {
-                    theme::MUTED
-                },
-            ))
-            .fill(theme::INSET)
-            .stroke(Stroke::new(1.0, theme::HAIRLINE))
-            .corner_radius(CornerRadius::ZERO)
-            .min_size(vec2(ui.available_width(), 20.0)),
+
+        // PLAYER (truncated cleanly with `...` inside `player_w`)
+        let name_galley = layout_ellipsized(p, &r.name, font_name.clone(), fg, player_w);
+        p.galley(
+            pos2(rect.left() + x_player_l, cy - name_galley.size().y * 0.5),
+            name_galley,
+            fg,
         );
-        if btn.clicked() {
+
+        // KIT (full uppercase role name, clipped safely inside `w_kit`)
+        let kit_str = short_kit(&r.kit);
+        let kit_galley =
+            layout_ellipsized(p, &kit_str, font_kit.clone(), TIMESTAMP_MUTED, w_kit - 4.0);
+        p.galley(
+            pos2(rect.left() + x_kit_l, cy - kit_galley.size().y * 0.5),
+            kit_galley,
+            TIMESTAMP_MUTED,
+        );
+
+        // Right-aligned fixed numeric columns: K | D | REV | TK
+        p.text(
+            pos2(rect.left() + x_k_r, cy),
+            Align2::RIGHT_CENTER,
+            r.kills.to_string(),
+            font_num.clone(),
+            fg,
+        );
+        p.text(
+            pos2(rect.left() + x_d_r, cy),
+            Align2::RIGHT_CENTER,
+            r.deaths.to_string(),
+            font_num.clone(),
+            fg,
+        );
+        p.text(
+            pos2(rect.left() + x_rev_r, cy),
+            Align2::RIGHT_CENTER,
+            r.revives.to_string(),
+            font_num.clone(),
+            if r.revives > 0 && r.is_alive {
+                theme::SQUAD_HIGHLIGHT
+            } else {
+                fg
+            },
+        );
+        p.text(
+            pos2(rect.left() + x_tk_r, cy),
+            Align2::RIGHT_CENTER,
+            r.teamkills.to_string(),
+            font_num.clone(),
+            if r.teamkills > 0 {
+                theme::WARN_AMBER
+            } else {
+                TIMESTAMP_MUTED
+            },
+        );
+
+        if resp.clicked() {
             actions.select_entity = Some(Selection::Player(r.player_id));
-            if let Some(p) = world.players.get(&r.player_id) {
-                if p.has_pos {
-                    actions.focus_world = Some((f32::from(p.pos.x), f32::from(p.pos.z), true));
+            if let Some(pl) = world.players.get(&r.player_id) {
+                if pl.has_pos {
+                    actions.focus_world = Some((f32::from(pl.pos.x), f32::from(pl.pos.z), true));
                 }
             }
             *close = true;
         }
     }
+}
+
+/// Layouts a single line of text truncated cleanly with `"..."` when wider than `max_w`.
+fn layout_ellipsized(
+    painter: &eframe::egui::Painter,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    max_w: f32,
+) -> std::sync::Arc<eframe::egui::Galley> {
+    let full = painter.layout_no_wrap(text.to_owned(), font.clone(), color);
+    if full.size().x <= max_w || max_w <= 16.0 {
+        return full;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut lo = 0usize;
+    let mut hi = chars.len();
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let cand: String = chars[..mid].iter().collect::<String>() + "...";
+        let g = painter.layout_no_wrap(cand, font.clone(), color);
+        if g.size().x <= max_w {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let truncated: String = chars[..lo].iter().collect::<String>() + "...";
+    painter.layout_no_wrap(truncated, font, color)
 }
 
 fn draw_tab_bar(ui: &mut Ui, active: &mut InspectorTab, is_mobile: bool) {
@@ -1002,11 +1284,18 @@ fn draw_squads_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
 
     ui.add_space(4.0);
     let q = st.squad_query.trim().to_ascii_lowercase();
-    let row_h = if st.is_mobile { 40.0 } else { 21.0 };
+    let row_h = if st.is_mobile { 40.0 } else { 22.0 };
+    let btn_w = if st.is_mobile { 36.0 } else { 22.0 };
+    let kd_w = 38.0f32;
+    let gap = 4.0f32;
 
     ScrollArea::vertical()
         .id_salt("squads_scroll")
         .show(ui, |ui| {
+            // Reserve 14px on the right for the vertical scrollbar so squad borders, [P], and [F]
+            // NEVER clip against the panel's right edge!
+            let content_w = (ui.available_width() - 14.0).max(160.0);
+
             for (team, team_code) in [
                 (Team::Opfor, replay.details.opfor_team.as_str()),
                 (Team::Blufor, replay.details.blufor_team.as_str()),
@@ -1062,7 +1351,7 @@ fn draw_squads_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
                             .add(theme::tile(
                                 is_sq_sel,
                                 &sq_label,
-                                vec2(ui.available_width(), if st.is_mobile { 34.0 } else { 20.0 }),
+                                vec2(content_w, if st.is_mobile { 34.0 } else { 20.0 }),
                             ))
                             .clicked()
                         {
@@ -1081,103 +1370,162 @@ fn draw_squads_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
                         let is_sel = st.selection == Selection::Player(p.id);
                         let is_fol = st.follow == Some(FollowTarget::Player(p.id));
                         let is_pin = st.pinned_player == Some(p.id);
-                        ui.horizontal(|ui| {
-                            ui.set_min_height(row_h);
-                            let name_color = if is_sel || is_pin {
-                                theme::SELECTED_ACCENT
-                            } else if p.is_alive {
-                                theme::TEXT
-                            } else {
-                                theme::MUTED
-                            };
-                            let prefix = if p.is_squad_leader { "SL " } else { "" };
-                            let row_w = (ui.available_width() - 86.0).max(95.0);
-                            let (row_rect, btn) =
-                                ui.allocate_exact_size(vec2(row_w, row_h), Sense::click());
-                            if is_sel || btn.hovered() {
-                                ui.painter().rect_filled(
-                                    row_rect,
-                                    CornerRadius::ZERO,
-                                    if is_sel {
-                                        theme::IDLE_TILE
-                                    } else {
-                                        Color32::from_rgb(0x16, 0x1D, 0x25)
-                                    },
-                                );
-                            }
-                            let mut job = eframe::egui::text::LayoutJob::default();
-                            if !prefix.is_empty() {
-                                job.append(
-                                    prefix,
-                                    0.0,
-                                    eframe::egui::TextFormat::simple(
-                                        eframe::egui::FontId::new(11.5, theme::semibold_family()),
-                                        theme::SELECTED_ACCENT,
-                                    ),
-                                );
-                            }
-                            job.append(
-                                &p.name,
-                                0.0,
-                                eframe::egui::TextFormat::simple(
-                                    eframe::egui::FontId::proportional(12.0),
-                                    name_color,
-                                ),
-                            );
-                            job.wrap.max_rows = 1;
-                            job.wrap.break_anywhere = true;
-                            job.wrap.max_width = (row_w - 6.0).max(40.0);
-                            let galley = ui.painter().layout_job(job);
-                            ui.painter().galley(
-                                pos2(
-                                    row_rect.left() + 4.0,
-                                    row_rect.center().y - galley.size().y * 0.5,
-                                ),
-                                galley,
-                                name_color,
-                            );
-                            if btn.clicked() {
-                                actions.select_entity = Some(Selection::Player(p.id));
-                                if p.has_pos {
-                                    actions.focus_world =
-                                        Some((f32::from(p.pos.x), f32::from(p.pos.z), false));
-                                }
-                            }
 
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui
-                                    .add(theme::tile(is_fol, "F", vec2(20.0, row_h - 2.0)))
-                                    .on_hover_text("Follow camera")
-                                    .clicked()
-                                {
-                                    actions.select_entity = Some(Selection::Player(p.id));
-                                    actions.follow_target = Some(if is_fol {
-                                        None
-                                    } else {
-                                        Some(FollowTarget::Player(p.id))
-                                    });
-                                }
-                                if ui
-                                    .add(theme::tile(is_pin, "P", vec2(20.0, row_h - 2.0)))
-                                    .on_hover_text("Pin player (Find Me gold ring)")
-                                    .clicked()
-                                {
-                                    actions.pin_player =
-                                        Some(if is_pin { None } else { Some(p.id) });
-                                }
-                                ui.label(
-                                    RichText::new(format!("{}/{}", p.kills, p.deaths))
-                                        .monospace()
-                                        .size(10.5)
-                                        .color(theme::MUTED),
-                                );
+                        // Allocate exact row width (`content_w`) and anchor `[F]`, `[P]`, and `K/D`
+                        // strictly from the right edge so they can NEVER overflow or clip!
+                        let (row_rect, _) =
+                            ui.allocate_exact_size(vec2(content_w, row_h), Sense::hover());
+
+                        let f_rect = Rect::from_min_max(
+                            pos2(row_rect.right() - btn_w, row_rect.top() + 1.0),
+                            pos2(row_rect.right(), row_rect.bottom() - 1.0),
+                        );
+                        let p_rect = Rect::from_min_max(
+                            pos2(f_rect.left() - gap - btn_w, row_rect.top() + 1.0),
+                            pos2(f_rect.left() - gap, row_rect.bottom() - 1.0),
+                        );
+                        let kd_right_x = p_rect.left() - gap;
+                        let name_rect = Rect::from_min_max(
+                            row_rect.min,
+                            pos2(
+                                (kd_right_x - kd_w - gap).max(row_rect.left() + 40.0),
+                                row_rect.bottom(),
+                            ),
+                        );
+
+                        // Record rightmost button x for headless zero-clipping regression tests
+                        actions.squad_action_max_x = Some(
+                            actions
+                                .squad_action_max_x
+                                .map_or(f_rect.right(), |prev| prev.max(f_rect.right())),
+                        );
+
+                        // Name hit area
+                        let name_resp = ui.interact(
+                            name_rect,
+                            ui.scope_id().with(("sq_name", p.id)),
+                            Sense::click(),
+                        );
+                        let painter = ui.painter();
+                        if is_sel || name_resp.hovered() {
+                            painter.rect_filled(
+                                row_rect,
+                                CornerRadius::ZERO,
+                                if is_sel {
+                                    theme::IDLE_TILE
+                                } else {
+                                    Color32::from_rgb(0x16, 0x1D, 0x25)
+                                },
+                            );
+                        }
+
+                        let name_color = if is_sel || is_pin {
+                            theme::SELECTED_ACCENT
+                        } else if p.is_alive {
+                            theme::TEXT
+                        } else {
+                            theme::MUTED
+                        };
+                        let mut text_x = name_rect.left() + 4.0;
+                        if p.is_squad_leader {
+                            let sl_g = painter.layout_no_wrap(
+                                "SL ".to_owned(),
+                                FontId::new(11.0, theme::semibold_family()),
+                                theme::SELECTED_ACCENT,
+                            );
+                            let sl_w = sl_g.size().x;
+                            painter.galley(
+                                pos2(text_x, name_rect.center().y - sl_g.size().y * 0.5),
+                                sl_g,
+                                theme::SELECTED_ACCENT,
+                            );
+                            text_x += sl_w;
+                        }
+                        let avail_name_w = (name_rect.right() - text_x - 2.0).max(20.0);
+                        let name_g = layout_ellipsized(
+                            painter,
+                            &p.name,
+                            FontId::proportional(11.8),
+                            name_color,
+                            avail_name_w,
+                        );
+                        painter.galley(
+                            pos2(text_x, name_rect.center().y - name_g.size().y * 0.5),
+                            name_g,
+                            name_color,
+                        );
+                        if name_resp.clicked() {
+                            actions.select_entity = Some(Selection::Player(p.id));
+                            if p.has_pos {
+                                actions.focus_world =
+                                    Some((f32::from(p.pos.x), f32::from(p.pos.z), false));
+                            }
+                        }
+
+                        // Right-aligned tabular K/D
+                        painter.text(
+                            pos2(kd_right_x, row_rect.center().y),
+                            Align2::RIGHT_CENTER,
+                            format!("{}/{}", p.kills, p.deaths),
+                            FontId::monospace(10.5),
+                            TIMESTAMP_MUTED,
+                        );
+
+                        // [P] Pin button
+                        let p_resp = ui
+                            .interact(p_rect, ui.scope_id().with(("sq_pin", p.id)), Sense::click())
+                            .on_hover_text("Pin player on map");
+                        paint_mini_action_tile(painter, p_rect, "P", is_pin, p_resp.hovered());
+                        if p_resp.clicked() {
+                            actions.pin_player = Some(if is_pin { None } else { Some(p.id) });
+                        }
+
+                        // [F] Follow button
+                        let f_resp = ui
+                            .interact(f_rect, ui.scope_id().with(("sq_fol", p.id)), Sense::click())
+                            .on_hover_text("Follow camera");
+                        paint_mini_action_tile(painter, f_rect, "F", is_fol, f_resp.hovered());
+                        if f_resp.clicked() {
+                            actions.select_entity = Some(Selection::Player(p.id));
+                            actions.follow_target = Some(if is_fol {
+                                None
+                            } else {
+                                Some(FollowTarget::Player(p.id))
                             });
-                        });
+                        }
                     }
                 }
                 ui.add_space(6.0);
             }
         });
+}
+
+fn paint_mini_action_tile(
+    painter: &eframe::egui::Painter,
+    rect: Rect,
+    label: &str,
+    active: bool,
+    hovered: bool,
+) {
+    let (fill, stroke, fg) = if active || hovered {
+        (theme::INVERTED_BG, theme::INVERTED_BG, theme::INVERTED_FG)
+    } else {
+        (theme::IDLE_TILE, theme::HAIRLINE, theme::TEXT)
+    };
+    painter.rect(
+        rect,
+        CornerRadius::ZERO,
+        fill,
+        Stroke::new(1.0, stroke),
+        StrokeKind::Inside,
+    );
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        FontId::new(10.5, theme::semibold_family()),
+        fg,
+    );
 }
 
 fn draw_feed_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut InspectorActions) {
@@ -1238,15 +1586,17 @@ fn draw_feed_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspect
     ui.add_space(4.0);
 
     let q = st.feed_query.trim().to_ascii_lowercase();
-    // Typing into the search bar automatically searches ALL events across the match.
     let live_only = *st.feed_scope == FeedScope::Live && q.is_empty();
-    let row_h = if st.is_mobile { 40.0 } else { 22.0 };
+    let row_h = if st.is_mobile { 40.0 } else { 24.0 };
 
     struct FeedRow {
         tick: usize,
         tag: &'static str,
-        color: Color32,
-        text: String,
+        tag_color: Color32,
+        text_color: Color32,
+        main_text: String,
+        weapon_badge: Option<String>,
+        raw_weapon_tooltip: Option<String>,
         pos: Option<(f32, f32)>,
         kill_index: Option<usize>,
     }
@@ -1261,18 +1611,42 @@ fn draw_feed_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspect
             &replay.events.kills
         };
         for (idx, k) in slice.iter().enumerate() {
-            let (tag, line) = format_kill_feed_entry(k);
-            if q.is_empty() || line.to_ascii_lowercase().contains(&q) {
+            let (tag, full_line) = format_kill_feed_entry(k, st.catalog);
+            let weap_human = if k.has_weapon() {
+                Some(st.catalog.weapon_display_name(&k.weapon))
+            } else {
+                None
+            };
+            let matches_q = q.is_empty()
+                || full_line.to_ascii_lowercase().contains(&q)
+                || k.weapon.to_ascii_lowercase().contains(&q);
+            if matches_q {
+                let dist = k.distance_m.map(|d| format!(" ({d}m)")).unwrap_or_default();
+                let main_text = if k.is_suicide() {
+                    k.victim_name.clone()
+                } else {
+                    format!("{} -> {}{dist}", k.attacker_name, k.victim_name)
+                };
                 let color = if k.is_suicide() || k.is_teamkill {
                     theme::WARN_AMBER
                 } else {
                     theme::team_color(k.attacker_team)
                 };
+                let tag_col = if k.is_suicide() || k.is_teamkill {
+                    theme::WARN_AMBER
+                } else {
+                    TIMESTAMP_MUTED
+                };
                 rows.push(FeedRow {
                     tick: k.tick,
                     tag,
-                    color,
-                    text: line,
+                    tag_color: tag_col,
+                    text_color: color,
+                    main_text,
+                    weapon_badge: weap_human,
+                    raw_weapon_tooltip: k
+                        .has_weapon()
+                        .then(|| format!("Raw weapon ID: {}", k.weapon)),
                     pos: k.victim_pos.map(|p| (f32::from(p.x), f32::from(p.z))),
                     kill_index: Some(idx),
                 });
@@ -1295,8 +1669,11 @@ fn draw_feed_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspect
                 rows.push(FeedRow {
                     tick: c.tick,
                     tag: "CHAT",
-                    color: theme::team_color(c.team),
-                    text: line,
+                    tag_color: TIMESTAMP_MUTED,
+                    text_color: theme::team_color(c.team),
+                    main_text: line,
+                    weapon_badge: None,
+                    raw_weapon_tooltip: None,
                     pos: None,
                     kill_index: None,
                 });
@@ -1315,8 +1692,11 @@ fn draw_feed_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspect
                 rows.push(FeedRow {
                     tick: r.tick,
                     tag: "REV",
-                    color: theme::SQUAD_HIGHLIGHT,
-                    text: line,
+                    tag_color: theme::SQUAD_HIGHLIGHT,
+                    text_color: theme::TEXT,
+                    main_text: line,
+                    weapon_badge: None,
+                    raw_weapon_tooltip: None,
                     pos: r.pos.map(|p| (f32::from(p.x), f32::from(p.z))),
                     kill_index: None,
                 });
@@ -1335,8 +1715,11 @@ fn draw_feed_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspect
                 rows.push(FeedRow {
                     tick: f.tick,
                     tag: "CAP",
-                    color: theme::team_color(f.new_team),
-                    text: line,
+                    tag_color: TIMESTAMP_MUTED,
+                    text_color: theme::team_color(f.new_team),
+                    main_text: line,
+                    weapon_badge: None,
+                    raw_weapon_tooltip: None,
                     pos: f.pos.map(|p| (f32::from(p.x), f32::from(p.z))),
                     kill_index: None,
                 });
@@ -1360,8 +1743,11 @@ fn draw_feed_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspect
                 rows.push(FeedRow {
                     tick: v.tick,
                     tag: "VEH",
-                    color: theme::WARN_AMBER,
-                    text: line,
+                    tag_color: theme::WARN_AMBER,
+                    text_color: theme::team_color(v.vehicle_team),
+                    main_text: line,
+                    weapon_badge: None,
+                    raw_weapon_tooltip: Some(format!("Vehicle template: {}", v.vehicle_template)),
                     pos: v.vehicle_pos.map(|p| (f32::from(p.x), f32::from(p.z))),
                     kill_index: None,
                 });
@@ -1370,7 +1756,6 @@ fn draw_feed_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspect
     }
 
     if live_only {
-        // Spoiler-free live playback: newest event at top!
         rows.sort_by_key(|a| std::cmp::Reverse(a.tick));
     } else {
         rows.sort_by_key(|r| r.tick);
@@ -1392,21 +1777,64 @@ fn draw_feed_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspect
         row_h,
         rows.len(),
         |ui, row_range| {
+            let row_w = (ui.available_width() - 12.0).max(150.0);
             for row in &rows[row_range] {
                 let is_future = row.tick > st.current_tick;
                 let clock = replay.elapsed_clock_at_tick(row.tick);
-                let label = format!("{clock}  {}  {}", row.tag, row.text);
-                let fg = if is_future { theme::MUTED } else { row.color };
-                let btn = ui.add(
-                    eframe::egui::Button::new(
-                        RichText::new(label).monospace().size(11.0).color(fg),
-                    )
-                    .fill(theme::INSET)
-                    .stroke(Stroke::new(1.0, theme::HAIRLINE))
-                    .corner_radius(CornerRadius::ZERO)
-                    .wrap()
-                    .min_size(vec2(ui.available_width(), row_h - 2.0)),
+
+                // Layered visual hierarchy: muted timestamp + compact tag + crisp player text + silver weapon badge
+                let mut job = LayoutJob::default();
+                let ts_col = if is_future {
+                    Color32::from_rgb(0x55, 0x5E, 0x69)
+                } else {
+                    TIMESTAMP_MUTED
+                };
+                let tag_col = if is_future { ts_col } else { row.tag_color };
+                let body_col = if is_future {
+                    TIMESTAMP_MUTED
+                } else {
+                    row.text_color
+                };
+                let weap_col = if is_future {
+                    Color32::from_rgb(0x63, 0x6D, 0x78)
+                } else {
+                    WEAPON_TAG_COLOR
+                };
+
+                job.append(
+                    &format!("{clock} "),
+                    0.0,
+                    TextFormat::simple(FontId::monospace(10.5), ts_col),
                 );
+                job.append(
+                    &format!("{} ", row.tag),
+                    0.0,
+                    TextFormat::simple(FontId::new(10.0, theme::semibold_family()), tag_col),
+                );
+                job.append(
+                    &row.main_text,
+                    0.0,
+                    TextFormat::simple(FontId::monospace(10.8), body_col),
+                );
+                if let Some(weap) = &row.weapon_badge {
+                    job.append(
+                        &format!(" [{weap}]"),
+                        0.0,
+                        TextFormat::simple(FontId::monospace(10.2), weap_col),
+                    );
+                }
+
+                let mut btn = ui.add(
+                    eframe::egui::Button::new(job)
+                        .fill(theme::INSET)
+                        .stroke(Stroke::new(1.0, theme::HAIRLINE))
+                        .corner_radius(CornerRadius::ZERO)
+                        .wrap()
+                        .min_size(vec2(row_w, row_h - 2.0)),
+                );
+                if let Some(tip) = &row.raw_weapon_tooltip {
+                    btn = btn.on_hover_text(tip);
+                }
                 if actions.first_feed_row_rect.is_none() {
                     actions.first_feed_row_rect = Some(btn.rect);
                 }
@@ -1444,10 +1872,18 @@ fn draw_assets_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
         {
             *st.assets_tab = AssetsSubTab::Active;
         }
+        let destroyed_count = if *st.destroyed_scope == FeedScope::Live {
+            replay
+                .events
+                .vehicles_destroyed_up_to(st.current_tick)
+                .len()
+        } else {
+            replay.events.vehicles_destroyed.len()
+        };
         if ui
             .add(theme::tile(
                 *st.assets_tab == AssetsSubTab::Destroyed,
-                &format!("DESTROYED ({})", replay.events.vehicles_destroyed.len()),
+                &format!("DESTROYED ({destroyed_count})"),
                 vec2(half, sub_h),
             ))
             .clicked()
@@ -1461,10 +1897,56 @@ fn draw_assets_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
     ScrollArea::vertical()
         .id_salt("assets_scroll")
         .show(ui, |ui| {
+            let content_w = (ui.available_width() - 12.0).max(150.0);
+
             if *st.assets_tab == AssetsSubTab::Destroyed {
-                theme::section_header(ui, "DESTROYED VEHICLES");
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("DESTROYED VEHICLES")
+                            .family(theme::semibold_family())
+                            .size(10.5)
+                            .color(theme::MUTED),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let sh = if st.is_mobile { 32.0 } else { 20.0 };
+                        if ui
+                            .add(theme::tile(
+                                *st.destroyed_scope == FeedScope::All,
+                                "ALL",
+                                vec2(36.0, sh),
+                            ))
+                            .clicked()
+                        {
+                            *st.destroyed_scope = FeedScope::All;
+                        }
+                        if ui
+                            .add(theme::tile(
+                                *st.destroyed_scope == FeedScope::Live,
+                                "LIVE",
+                                vec2(40.0, sh),
+                            ))
+                            .clicked()
+                        {
+                            *st.destroyed_scope = FeedScope::Live;
+                        }
+                    });
+                });
                 ui.add_space(4.0);
-                for vd in replay.events.vehicles_destroyed.iter().rev() {
+
+                let slice = if *st.destroyed_scope == FeedScope::Live {
+                    replay.events.vehicles_destroyed_up_to(st.current_tick)
+                } else {
+                    &replay.events.vehicles_destroyed
+                };
+                if slice.is_empty() {
+                    ui.label(
+                        RichText::new("No vehicles destroyed yet at current playback time.")
+                            .size(11.0)
+                            .color(theme::MUTED),
+                    );
+                    return;
+                }
+                for vd in slice.iter().rev() {
                     let meta = st.catalog.vehicle_meta(&vd.vehicle_template);
                     let clock = replay.elapsed_clock_at_tick(vd.tick);
                     let killer = if vd.destroyer_name.is_empty() {
@@ -1472,21 +1954,35 @@ fn draw_assets_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
                     } else {
                         format!("by {}", vd.destroyer_name)
                     };
-                    let lbl = format!("{clock}  {}  ({killer})", meta.display_name);
-                    let fg = if vd.tick > st.current_tick {
-                        theme::MUTED
-                    } else {
-                        theme::team_color(vd.vehicle_team)
-                    };
-                    let btn = ui.add(
-                        eframe::egui::Button::new(
-                            RichText::new(lbl).monospace().size(10.5).color(fg),
-                        )
-                        .fill(theme::INSET)
-                        .stroke(Stroke::new(1.0, theme::HAIRLINE))
-                        .corner_radius(CornerRadius::ZERO)
-                        .min_size(vec2(ui.available_width(), row_h)),
+                    let is_future = vd.tick > st.current_tick;
+                    let mut job = LayoutJob::default();
+                    job.append(
+                        &format!("{clock}  "),
+                        0.0,
+                        TextFormat::simple(FontId::monospace(10.5), TIMESTAMP_MUTED),
                     );
+                    job.append(
+                        &format!("{} ({killer})", meta.display_name),
+                        0.0,
+                        TextFormat::simple(
+                            FontId::monospace(10.5),
+                            if is_future {
+                                TIMESTAMP_MUTED
+                            } else {
+                                theme::team_color(vd.vehicle_team)
+                            },
+                        ),
+                    );
+                    let btn = ui
+                        .add(
+                            eframe::egui::Button::new(job)
+                                .fill(theme::INSET)
+                                .stroke(Stroke::new(1.0, theme::HAIRLINE))
+                                .corner_radius(CornerRadius::ZERO)
+                                .wrap()
+                                .min_size(vec2(content_w, row_h)),
+                        )
+                        .on_hover_text(format!("Template: {}", vd.vehicle_template));
                     if btn.clicked() {
                         actions.jump_to_event = Some((
                             vd.tick,
@@ -1500,7 +1996,7 @@ fn draw_assets_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
                 return;
             }
 
-            // Active vehicles & deployables WITH live crew names underneath!
+            // Active vehicles & deployables WITH live crew names underneath
             theme::section_header(ui, "VEHICLES & EMPLACEMENTS");
             ui.add_space(4.0);
             let mut vehs: Vec<_> = world
@@ -1522,6 +2018,7 @@ fn draw_assets_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
                     .then(a.id.cmp(&b.id))
             });
 
+            let f_w = if st.is_mobile { 36.0 } else { 22.0 };
             for v in vehs {
                 let meta = st.catalog.vehicle_meta(&v.template);
                 let is_sel = st.selection == Selection::Vehicle(v.id);
@@ -1549,7 +2046,7 @@ fn draw_assets_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
                         })
                         .stroke(Stroke::new(1.0, theme::HAIRLINE))
                         .corner_radius(CornerRadius::ZERO)
-                        .min_size(vec2((ui.available_width() - 28.0).max(120.0), row_h)),
+                        .min_size(vec2((content_w - f_w - 6.0).max(110.0), row_h)),
                     );
                     if btn.clicked() {
                         actions.select_entity = Some(Selection::Vehicle(v.id));
@@ -1562,7 +2059,8 @@ fn draw_assets_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
                         }
                     }
                     if ui
-                        .add(theme::tile(is_fol, "F", vec2(22.0, row_h)))
+                        .add(theme::tile(is_fol, "F", vec2(f_w, row_h)))
+                        .on_hover_text("Follow vehicle")
                         .clicked()
                     {
                         actions.select_entity = Some(Selection::Vehicle(v.id));
@@ -1573,7 +2071,6 @@ fn draw_assets_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
                         });
                     }
                 });
-                // Direct crew visibility beneath each occupied vehicle
                 if !v.passengers.is_empty() {
                     let crew_names: Vec<String> = v
                         .passengers
@@ -1609,7 +2106,7 @@ fn draw_assets_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
                     .unwrap_or_else(|| "---".to_owned());
                     let lbl = format!("FOB #{} ({})  {grid}", fob.id, fob.team.label());
                     if ui
-                        .add(theme::action(&lbl, vec2(ui.available_width(), row_h)))
+                        .add(theme::action(&lbl, vec2(content_w, row_h)))
                         .clicked()
                     {
                         actions.focus_world =
@@ -1640,7 +2137,7 @@ fn draw_assets_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
                         flag.radius
                     );
                     if ui
-                        .add(theme::action(&lbl, vec2(ui.available_width(), row_h)))
+                        .add(theme::action(&lbl, vec2(content_w, row_h)))
                         .clicked()
                     {
                         actions.focus_world =
@@ -1685,7 +2182,6 @@ fn draw_layers_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
                 flag(&mut st.layers.clamp_to_map, "CLAMP");
             });
 
-            // Kill-line persistence selector
             ui.add_space(6.0);
             theme::section_header(ui, "KILL LINE PERSISTENCE");
             ui.add_space(3.0);
@@ -1711,7 +2207,6 @@ fn draw_layers_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
                 }
             });
 
-            // Breadcrumb movement trail selector
             ui.add_space(6.0);
             theme::section_header(ui, "MOVEMENT TRAIL (SELECTED)");
             ui.add_space(3.0);
@@ -1746,16 +2241,16 @@ fn draw_layers_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
                 ui.add(Slider::new(&mut st.layers.ui_scale, 0.5..=2.2).step_by(0.05));
             });
 
-            // Bookmarks
             ui.add_space(8.0);
             theme::section_header(ui, "BOOKMARKS");
             ui.add_space(4.0);
             if let Some(replay) = st.replay {
+                let content_w = (ui.available_width() - 12.0).max(150.0);
                 ui.horizontal(|ui| {
                     ui.add(
                         TextEdit::singleline(st.bookmark_draft)
                             .hint_text("Note at current tick...")
-                            .desired_width((ui.available_width() - 62.0).max(80.0)),
+                            .desired_width((content_w - 60.0).max(80.0)),
                     );
                     if ui.add(theme::tile(true, "ADD", vec2(54.0, h))).clicked() {
                         let note = if st.bookmark_draft.trim().is_empty() {
@@ -1773,10 +2268,7 @@ fn draw_layers_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
                         let lbl =
                             format!("{}  {}", replay.elapsed_clock_at_tick(bm.tick), bm.comment);
                         if ui
-                            .add(theme::action(
-                                &lbl,
-                                vec2((ui.available_width() - 32.0).max(100.0), h),
-                            ))
+                            .add(theme::action(&lbl, vec2((content_w - 32.0).max(100.0), h)))
                             .clicked()
                         {
                             actions.jump_to_event = Some((bm.tick, None));
@@ -1787,7 +2279,6 @@ fn draw_layers_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
                     });
                 }
 
-                // Diagnostics summary (including any unknown vehicle templates!)
                 ui.add_space(8.0);
                 theme::section_header(ui, "DIAGNOSTICS");
                 ui.add_space(4.0);

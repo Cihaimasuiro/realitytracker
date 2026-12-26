@@ -47,6 +47,8 @@ pub struct AssetCatalog {
     pub atlas_height: u32,
     pub atlas: BTreeMap<String, AtlasRect>,
     pub vehicles: BTreeMap<String, VehicleAssetEntry>,
+    #[serde(default)]
+    pub weapons: BTreeMap<String, String>,
     pub kits: BTreeMap<String, String>,
     pub maps: BTreeMap<String, MapAssetEntry>,
 }
@@ -158,6 +160,32 @@ impl AssetCatalog {
         }
     }
 
+    /// Resolves any raw PR:BF2 weapon/turret/vehicle template to a clean human-readable name.
+    ///
+    /// Order:
+    /// 1. Exact PR:BF2 v1.9.0.1 `GenericFireArm` / localization display name from `assets_manifest.json`.
+    /// 2. Matching vehicle display name (for vehicle roadkills / hull kills).
+    /// 3. Deterministic fallback formatter stripping faction/class prefixes (`usrif_`, `insrg_`, etc.).
+    #[must_use]
+    pub fn weapon_display_name(&self, raw_template: &str) -> String {
+        let trimmed = raw_template.trim();
+        if trimmed.is_empty() || trimmed == "?" {
+            return String::new();
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if let Some(name) = self.weapons.get(&lower) {
+            if !name.is_empty() {
+                return name.clone();
+            }
+        }
+        if let Some(v) = self.vehicles.get(&lower) {
+            if !v.hud_name.is_empty() && !v.hud_name.eq_ignore_ascii_case(&lower) {
+                return v.hud_name.clone();
+            }
+        }
+        format_fallback_weapon_name(&lower)
+    }
+
     /// Resolves a kit template (`"us_medic_alt"`) to an atlas key (fallback `"kit_rifle"`).
     #[must_use]
     pub fn kit_icon(&self, kit_template: &str) -> (&str, bool) {
@@ -196,6 +224,102 @@ impl AssetCatalog {
             .get(&lower)
             .map(|m| m.size_km)
             .or_else(|| lookup_map_size_km(&lower))
+    }
+}
+
+/// Cleans unrecognized weapon/turret template IDs (e.g. `us_apc_aavp7a1_primarygun` -> `AAVP7A1 Primary Gun`).
+fn format_fallback_weapon_name(lower: &str) -> String {
+    let mut s = lower;
+    for prefix in [
+        "deployable_",
+        "stationary_",
+        "uslmg_",
+        "usrif_",
+        "ussht_",
+        "ussni_",
+        "uspst_",
+        "usat_",
+        "usgr_",
+        "rulmg_",
+        "rurif_",
+        "rusht_",
+        "rusni_",
+        "rupst_",
+        "ruat_",
+        "meclmg_",
+        "mecrif_",
+        "mecsni_",
+        "mecsht_",
+        "gblmg_",
+        "gbrif_",
+        "gbsni_",
+        "chlmg_",
+        "chrif_",
+        "insrg_",
+        "insgr_",
+        "us_apc_",
+        "us_ifv_",
+        "ru_apc_",
+        "ru_ifv_",
+        "gb_apc_",
+        "gb_ifv_",
+        "apc_",
+        "ifv_",
+        "us_",
+        "ru_",
+        "gb_",
+        "mec_",
+        "ch_",
+        "cf_",
+        "ger_",
+        "fr_",
+        "idf_",
+        "nl_",
+        "pl_",
+        "saf_",
+    ] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            if !rest.is_empty() {
+                s = rest;
+                break;
+            }
+        }
+    }
+    let words: Vec<String> = s
+        .split('_')
+        .filter(|tok| !tok.is_empty())
+        .map(|tok| match tok {
+            "primarygun" => "Primary Gun".to_owned(),
+            "secondarygun" => "Secondary Gun".to_owned(),
+            "coax" | "coaxial" => "Coax".to_owned(),
+            "ied" => "IED".to_owned(),
+            "atgm" => "ATGM".to_owned(),
+            "tow" => "TOW".to_owned(),
+            "rpg" => "RPG".to_owned(),
+            "ugl" => "UGL".to_owned(),
+            "he" => "HE".to_owned(),
+            "hei" | "heit" => "HEI".to_owned(),
+            "ap" => "AP".to_owned(),
+            "crows" => "CROWS".to_owned(),
+            "launcher" => "Launcher".to_owned(),
+            "deployed" => "Deployed".to_owned(),
+            other => {
+                if other.chars().any(|c| c.is_ascii_digit()) && other.len() <= 8 {
+                    other.to_ascii_uppercase()
+                } else {
+                    let mut chars = other.chars();
+                    match chars.next() {
+                        Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+                        None => String::new(),
+                    }
+                }
+            }
+        })
+        .collect();
+    if words.is_empty() {
+        lower.to_owned()
+    } else {
+        words.join(" ")
     }
 }
 
@@ -292,5 +416,31 @@ mod tests {
         assert_eq!(unknown.display_name, "future_v2_hovertank");
         assert!(unknown.minimap_icon.is_empty());
         assert_eq!(unknown.category, "Unknown");
+
+        // APC/IFV categorization & fortification names
+        let stryker = catalog.vehicle_meta("us_apc_stryker_mk19");
+        assert_eq!(stryker.category, "APC / IFV");
+        let hideout = catalog.vehicle_meta("deployable_insurgent_hideout");
+        assert_eq!(hideout.display_name, "Insurgent Hideout");
+
+        // Humanized PR v1.9.0.1 weapon display names
+        assert!(catalog.weapons.len() >= 2000);
+        assert_eq!(
+            catalog.weapon_display_name("uslmg_m249elcandeployed"),
+            "M249 Elcan Deployed"
+        );
+        assert_eq!(
+            catalog.weapon_display_name("insrg_watercontainer_ied"),
+            "Water Container IED"
+        );
+        assert_eq!(
+            catalog.weapon_display_name("apc_stryker_mk19_crows"),
+            "Mk 19"
+        );
+        assert_eq!(catalog.weapon_display_name("ziptie"), "Ziptie");
+        assert_eq!(
+            catalog.weapon_display_name("us_apc_aavp7a1_primarygun"),
+            "AAVP7A1 Primary Gun"
+        );
     }
 }
