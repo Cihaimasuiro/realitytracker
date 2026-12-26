@@ -15,13 +15,11 @@ use std::path::{Path, PathBuf};
 /// Lookup priority:
 /// 1. User override directory (`--maps-dir` / `PR_MAPS_DIR`): `<map>.webp`, then `<map>.png`
 /// 2. Bundled/extracted `packed_maps/<map>.webp`
-/// 3. Legacy repository `Maps/<map>.png` (seamless local development fallback)
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone)]
 pub struct LayeredMapLoader {
     pub override_dir: Option<PathBuf>,
     pub packed_dir: PathBuf,
-    pub legacy_maps_dir: PathBuf,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -34,20 +32,18 @@ impl LayeredMapLoader {
         Self {
             override_dir: env_override,
             packed_dir: base.join("packed_maps"),
-            legacy_maps_dir: base.join("Maps"),
         }
     }
 
     /// Loads and decodes ONLY the single requested map image on demand.
     pub fn load_map(&self, map_name: &str) -> Result<(RgbaTexture, PathBuf), AssetError> {
         let lower = map_name.trim().to_ascii_lowercase();
-        let mut candidates = Vec::with_capacity(4);
+        let mut candidates = Vec::with_capacity(3);
         if let Some(dir) = &self.override_dir {
             candidates.push(dir.join(format!("{lower}.webp")));
             candidates.push(dir.join(format!("{lower}.png")));
         }
         candidates.push(self.packed_dir.join(format!("{lower}.webp")));
-        candidates.push(self.legacy_maps_dir.join(format!("{lower}.png")));
 
         for path in candidates {
             if path.is_file() {
@@ -64,13 +60,13 @@ impl LayeredMapLoader {
 #[cfg(not(target_arch = "wasm32"))]
 fn detect_base_dir() -> PathBuf {
     if let Ok(cwd) = std::env::current_dir() {
-        if cwd.join("packed_maps").is_dir() || cwd.join("Maps").is_dir() {
+        if cwd.join("packed_maps").is_dir() {
             return cwd;
         }
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            if dir.join("packed_maps").is_dir() || dir.join("Maps").is_dir() {
+            if dir.join("packed_maps").is_dir() {
                 return dir.to_path_buf();
             }
         }
@@ -78,17 +74,12 @@ fn detect_base_dir() -> PathBuf {
     Path::new(".").to_path_buf()
 }
 
-/// Async browser fetch loader for WASM PWA: fetches ONLY the active replay's WebP minimap
-/// (falling back to `./Maps/{map}.png` if WebP is unavailable).
+/// Async browser fetch loader for WASM PWA: fetches ONLY the active replay's WebP minimap.
 #[cfg(target_arch = "wasm32")]
 pub async fn fetch_map_image(map_name: &str) -> Result<RgbaTexture, AssetError> {
     let lower = map_name.trim().to_ascii_lowercase();
     let webp_url = format!("./packed_maps/{lower}.webp");
-    if let Ok(bytes) = fetch_bytes(&webp_url).await {
-        return decode_map_image(&bytes);
-    }
-    let png_url = format!("./Maps/{lower}.png");
-    let bytes = fetch_bytes(&png_url).await?;
+    let bytes = fetch_bytes(&webp_url).await?;
     decode_map_image(&bytes)
 }
 

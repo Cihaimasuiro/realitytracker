@@ -16,7 +16,7 @@ pub struct ExampleDemo {
 pub const EXAMPLES: &[ExampleDemo] = &[
     ExampleDemo {
         label: "Kashan Desert · AAS 128 (2021, v1.6.6.1)",
-        rel_path: "tracker_2021_06_24_14_37_43_kashan_desert_gpm_cq_128.PRdemo",
+        rel_path: "examples/tracker_2021_06_24_14_37_43_kashan_desert_gpm_cq_128.PRdemo",
     },
     ExampleDemo {
         label: "Korengal · Insurgency 64 (109 min)",

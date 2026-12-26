@@ -1,11 +1,11 @@
-//! Golden parity tests comparing `prdemo-core` against legacy `js/protocol.js` + `js/parser.js`
-//! (via Node), plus unit tests for all 9 fixed legacy JS bugs, PR v1.9.0.1 catalog coverage,
-//! truncated EOF recovery, interpolation, and parse/seek/memory benchmarks.
+//! Golden parity tests comparing `prdemo-core` against frozen reference snapshots exported
+//! from the legacy JS parser (`crates/prdemo-core/tests/fixtures/*.golden.json`), plus unit
+//! tests for all 9 fixed legacy JS bugs, PR v1.9.0.1 catalog coverage, truncated EOF recovery,
+//! interpolation, and parse/seek/memory benchmarks.
 
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Instant;
 
 use flate2::write::{GzEncoder, ZlibEncoder};
@@ -223,20 +223,25 @@ struct GoldenVehicleDestroyed {
 #[test]
 fn golden_js_parity_all_five_bundled_demos() {
     let root = repo_root();
-    let script = root.join("tools").join("js-golden-export.mjs");
-    let output = Command::new("node")
-        .arg(&script)
-        .current_dir(&root)
-        .output()
-        .expect("node must be available to run tools/js-golden-export.mjs");
-    assert!(
-        output.status.success(),
-        "js-golden-export.mjs failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let golden_demos: Vec<GoldenDemo> =
-        serde_json::from_slice(&output.stdout).expect("valid golden JSON from Node");
+    let fixtures_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures");
+    let fixture_files = [
+        "kashan_desert.golden.json",
+        "korengal.golden.json",
+        "black_gold.golden.json",
+        "nov20.golden.json",
+        "august18.golden.json",
+    ];
+    let golden_demos: Vec<GoldenDemo> = fixture_files
+        .iter()
+        .map(|name| {
+            let text = fs::read_to_string(fixtures_dir.join(name))
+                .unwrap_or_else(|e| panic!("read frozen fixture {name}: {e}"));
+            serde_json::from_str(&text)
+                .unwrap_or_else(|e| panic!("parse frozen fixture {name}: {e}"))
+        })
+        .collect();
     assert_eq!(golden_demos.len(), 5, "expected all 5 bundled demos");
 
     for gd in &golden_demos {
@@ -580,9 +585,10 @@ fn golden_js_parity_all_five_bundled_demos() {
 
 #[test]
 fn kashan_desert_truncated_eof_recovers_gracefully() {
-    let raw =
-        fs::read(repo_root().join("tracker_2021_06_24_14_37_43_kashan_desert_gpm_cq_128.PRdemo"))
-            .expect("read kashan_desert");
+    let raw = fs::read(
+        repo_root().join("examples/tracker_2021_06_24_14_37_43_kashan_desert_gpm_cq_128.PRdemo"),
+    )
+    .expect("read kashan_desert");
 
     let replay = Replay::parse(&raw).expect("truncated kashan_desert must parse cleanly");
     assert_eq!(replay.diagnostics.compression, CompressionKind::Zlib);
@@ -868,9 +874,10 @@ fn v19_catalog_deployables_legacy_aliases_and_helpers() {
 
 #[test]
 fn keyframe_seek_matches_sequential_playback_and_events_search() {
-    let raw =
-        fs::read(repo_root().join("tracker_2021_06_24_14_37_43_kashan_desert_gpm_cq_128.PRdemo"))
-            .expect("read kashan_desert");
+    let raw = fs::read(
+        repo_root().join("examples/tracker_2021_06_24_14_37_43_kashan_desert_gpm_cq_128.PRdemo"),
+    )
+    .expect("read kashan_desert");
     let mut replay = Replay::parse(&raw).expect("parse kashan_desert");
 
     // Step sequentially from tick 1 to tick 1500 and verify seek_to_tick matches bit-for-bit.
@@ -946,7 +953,7 @@ fn optional_local_v19_replays_parse_cleanly() {
 fn benchmark_parse_seek_and_memory_footprint() {
     let root = repo_root();
     let files = [
-        "tracker_2021_06_24_14_37_43_kashan_desert_gpm_cq_128.PRdemo",
+        "examples/tracker_2021_06_24_14_37_43_kashan_desert_gpm_cq_128.PRdemo",
         "examples/august18.PRdemo",
         "examples/nov20.PRdemo",
         "examples/tracker_2018_04_05_20_49_09_black_gold_gpm_cq_64.PRdemo",

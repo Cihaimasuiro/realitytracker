@@ -21,26 +21,6 @@ use prdemo_core::catalog::{KIT_ROLE_ICONS, LEGACY_MAPS, PR_V19_MAPS, VEHICLE_FAL
 use serde::{Deserialize, Serialize};
 use zip::ZipArchive;
 
-#[derive(Debug, Serialize, Deserialize)]
-struct LegacyDataJson {
-    atlas: BTreeMap<String, [u32; 3]>,
-    vehicles: BTreeMap<String, LegacyVehicleEntry>,
-    kits: BTreeMap<String, String>,
-    height: BTreeMap<String, serde_json::Value>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct LegacyVehicleEntry {
-    #[serde(rename = "HudName")]
-    hud_name: String,
-    #[serde(rename = "MenuIcon")]
-    menu_icon: String,
-    #[serde(rename = "MiniMapIcon")]
-    minimap_icon: String,
-    #[serde(rename = "Geometry", default)]
-    geometry: String,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct AtlasRect {
     x: u32,
@@ -97,7 +77,6 @@ struct CliArgs {
     pr_dir: PathBuf,
     out_data: PathBuf,
     out_maps: PathBuf,
-    legacy_root: PathBuf,
     webp_quality: f32,
     skip_maps: bool,
     skip_atlas: bool,
@@ -107,7 +86,6 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut pr_dir: Option<PathBuf> = env::var_os("PR_DIR").map(PathBuf::from);
     let mut out_data = PathBuf::from("data");
     let mut out_maps = PathBuf::from("packed_maps");
-    let mut legacy_root = PathBuf::from(".");
     let mut webp_quality = 80.0f32;
     let mut skip_maps = false;
     let mut skip_atlas = false;
@@ -125,9 +103,6 @@ fn parse_args() -> Result<CliArgs, String> {
             }
             "--out-maps" => {
                 out_maps = PathBuf::from(args.next().ok_or("--out-maps requires a path")?);
-            }
-            "--legacy-root" => {
-                legacy_root = PathBuf::from(args.next().ok_or("--legacy-root requires a path")?);
             }
             "--webp-quality" => {
                 webp_quality = args
@@ -153,7 +128,6 @@ fn parse_args() -> Result<CliArgs, String> {
         pr_dir,
         out_data,
         out_maps,
-        legacy_root,
         webp_quality,
         skip_maps,
         skip_atlas,
@@ -341,28 +315,33 @@ fn pack_atlas(mut sprites: Vec<(String, RgbaImage)>) -> (RgbaImage, BTreeMap<Str
 
 fn build_atlas_and_manifest(
     mod_dir: &Path,
-    legacy_root: &Path,
     out_data: &Path,
     pr_version: &str,
     map_dims: &BTreeMap<String, (f32, u32, u32)>,
 ) -> Result<(), String> {
     fs::create_dir_all(out_data).map_err(|e| format!("mkdir {}: {e}", out_data.display()))?;
 
-    // 1. Load legacy data.json + atlas.png as baseline (ensures projectile icons, squadorders,
-    //    caches, and legacy vehicle mappings stay 100% preserved).
-    let legacy_json: LegacyDataJson = serde_json::from_str(
-        &fs::read_to_string(legacy_root.join("data.json"))
-            .map_err(|e| format!("read legacy data.json: {e}"))?,
-    )
-    .map_err(|e| format!("parse legacy data.json: {e}"))?;
-    let legacy_atlas_img = decode_png(
-        &fs::read(legacy_root.join("atlas.png"))
-            .map_err(|e| format!("read legacy atlas.png: {e}"))?,
-    )?;
-
+    // 1. Load existing `data/assets_manifest.json` + `data/atlas_hd.png` as baseline (if present)
+    //    so kit icons, projectile sprites, caches, and historical vehicle templates are preserved
+    //    when refreshing against newer PR:BF2 releases.
     let mut sprites: BTreeMap<String, RgbaImage> = BTreeMap::new();
-    for (name, [x, w, h]) in &legacy_json.atlas {
-        sprites.insert(name.clone(), legacy_atlas_img.crop(*x, 0, *w, *h));
+    let mut baseline_vehicles: BTreeMap<String, VehicleAssetEntry> = BTreeMap::new();
+    let existing_manifest_path = out_data.join("assets_manifest.json");
+    let existing_atlas_path = out_data.join("atlas_hd.png");
+    if existing_manifest_path.is_file() && existing_atlas_path.is_file() {
+        let prev_manifest: AssetsManifest = serde_json::from_str(
+            &fs::read_to_string(&existing_manifest_path)
+                .map_err(|e| format!("read {}: {e}", existing_manifest_path.display()))?,
+        )
+        .map_err(|e| format!("parse {}: {e}", existing_manifest_path.display()))?;
+        let prev_atlas_img = decode_png(
+            &fs::read(&existing_atlas_path)
+                .map_err(|e| format!("read {}: {e}", existing_atlas_path.display()))?,
+        )?;
+        for (name, r) in &prev_manifest.atlas {
+            sprites.insert(name.clone(), prev_atlas_img.crop(r.x, r.y, r.w, r.h));
+        }
+        baseline_vehicles = prev_manifest.vehicles;
     }
 
     // 2. Overlay crisp native HD icons directly from menu_client.zip!
@@ -480,17 +459,17 @@ fn build_atlas_and_manifest(
         }
     }
 
-    // 3. Build unified vehicles catalog: legacy + PR v1.9.0.1 silhouettes + 11 missing combat deployables + restored legacy aliases
+    // 3. Build unified vehicles catalog: baseline + PR `.tweak` silhouettes/discoveries + curated v1.9.0.1 deployables
     let pr_tweak_info = scan_pr_vehicle_silhouettes(mod_dir);
     let mut vehicles: BTreeMap<String, VehicleAssetEntry> = BTreeMap::new();
-    for (tpl, v) in &legacy_json.vehicles {
+    for (tpl, v) in baseline_vehicles {
         let key = tpl.to_ascii_lowercase();
         let mini = if v.minimap_icon.is_empty() {
             "mini_shp_light".to_owned()
         } else {
             v.minimap_icon.to_ascii_lowercase()
         };
-        let mut sil = String::new();
+        let mut sil = v.hud_silhouette;
         if let Some((_, _, s)) = pr_tweak_info.get(&key) {
             let sil_key = format!("sil_{s}");
             if sprites.contains_key(&sil_key) {
@@ -500,12 +479,35 @@ fn build_atlas_and_manifest(
         vehicles.insert(
             key,
             VehicleAssetEntry {
-                hud_name: v.hud_name.clone(),
+                hud_name: v.hud_name,
                 minimap_icon: mini,
                 menu_icon: v.menu_icon.to_ascii_lowercase(),
                 hud_silhouette: sil,
             },
         );
+    }
+    // Add any newly discovered PR `.tweak` vehicles not already in baseline
+    for (tpl, (hud, mini, s)) in &pr_tweak_info {
+        if !vehicles.contains_key(tpl) && !mini.is_empty() && sprites.contains_key(mini) {
+            let sil_key = format!("sil_{s}");
+            vehicles.insert(
+                tpl.clone(),
+                VehicleAssetEntry {
+                    hud_name: if hud.is_empty() {
+                        tpl.clone()
+                    } else {
+                        hud.clone()
+                    },
+                    minimap_icon: mini.clone(),
+                    menu_icon: String::new(),
+                    hud_silhouette: if sprites.contains_key(&sil_key) {
+                        sil_key
+                    } else {
+                        String::new()
+                    },
+                },
+            );
+        }
     }
 
     // Merge curated PR v1.9.0.1 missing combat deployables & restored legacy aliases (`static_uav_*`, etc.)
@@ -695,13 +697,7 @@ fn main() {
     };
 
     if !args.skip_atlas {
-        if let Err(e) = build_atlas_and_manifest(
-            &mod_dir,
-            &args.legacy_root,
-            &args.out_data,
-            &pr_version,
-            &map_dims,
-        ) {
+        if let Err(e) = build_atlas_and_manifest(&mod_dir, &args.out_data, &pr_version, &map_dims) {
             eprintln!("Atlas generation failed: {e}");
             std::process::exit(1);
         }

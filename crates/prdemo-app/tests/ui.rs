@@ -84,7 +84,7 @@ fn click_at(ctx: &Context, app: &mut TrackerApp, screen: Rect, pos: Pos2, base_t
 fn desktop_layout_scrub_feed_jump_and_hotkeys_on_kashan() {
     let ctx = setup_ctx();
     let mut app = TrackerApp::headless(LaunchArgs::default()).expect("headless app");
-    let replay = load_demo("tracker_2021_06_24_14_37_43_kashan_desert_gpm_cq_128.PRdemo");
+    let replay = load_demo("examples/tracker_2021_06_24_14_37_43_kashan_desert_gpm_cq_128.PRdemo");
     let total_ticks = replay.tick_count();
     let first_kill = replay
         .events
