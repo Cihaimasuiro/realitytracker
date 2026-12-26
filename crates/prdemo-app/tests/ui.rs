@@ -3,7 +3,9 @@
 
 use std::path::PathBuf;
 
-use eframe::egui::{pos2, Context, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect};
+use eframe::egui::{
+    pos2, Context, Event, FontId, Key, Modifiers, Order, PointerButton, Pos2, RawInput, Rect,
+};
 use prdemo_app::camera::FollowTarget;
 use prdemo_app::canvas::{short_kit, Selection};
 use prdemo_app::cli::LaunchArgs;
@@ -852,6 +854,178 @@ fn global_scrollbars_never_overlap_content_across_all_views() {
                 *tk_max_x <= col_viewport.right() - 4.0,
                 "{label}/SCOREBOARD col {idx}: TK column right edge ({tk_max_x}) encroached on scroll viewport right ({})",
                 col_viewport.right()
+            );
+        }
+    }
+}
+
+fn assert_rect_eq(label: &str, a: Rect, b: Rect) {
+    let diff = (a.left() - b.left())
+        .abs()
+        .max((a.top() - b.top()).abs())
+        .max((a.right() - b.right()).abs())
+        .max((a.bottom() - b.bottom()).abs());
+    assert!(
+        diff <= 0.01,
+        "{label} shifted by {diff:.4} px (baseline={a:?}, current={b:?})"
+    );
+}
+
+#[test]
+fn timeline_zero_jitter_fixed_geometry_and_tooltip_layer() {
+    let ctx = setup_ctx();
+
+    // 1. Verify FontFamily::Monospace renders true tabular digits (0–9 identical advance width).
+    let mut widths = Vec::new();
+    let mut out = ctx.run_ui(
+        RawInput {
+            screen_rect: Some(DESKTOP),
+            time: Some(0.0),
+            ..Default::default()
+        },
+        |ui| {
+            let p = ui.painter();
+            for sample in ["00:00:00", "11:11:11", "44:44:44", "77:77:77", "88:88:88"] {
+                let w = p
+                    .layout_no_wrap(sample.to_owned(), FontId::monospace(11.5), theme::TEXT)
+                    .size()
+                    .x;
+                widths.push((sample, w));
+            }
+        },
+    );
+    out.textures_delta.clear();
+    let base_w = widths[0].1;
+    for (sample, w) in &widths[1..] {
+        assert!(
+            (*w - base_w).abs() <= 0.01,
+            "Monospace digits must be tabular: '{sample}' width ({w}) != '00:00:00' width ({base_w})"
+        );
+    }
+
+    // 2. Load 20,557-tick Korengal replay so we can test T8, T111, T8888, T10203 directly.
+    let mut app = TrackerApp::headless(LaunchArgs::default()).expect("headless app");
+    let mut replay =
+        load_demo("examples/tracker_2018_04_06_00_24_26_korengal_gpm_insurgency_64.PRdemo");
+    replay
+        .events
+        .add_bookmark(10203, "Ambush test mark".to_owned());
+    app.install_replay("korengal".to_owned(), replay, Some(&ctx));
+    app.seek_to_tick(8);
+    app.is_playing = false;
+    app.speed = 1.0;
+
+    // Settle initial layout
+    step_frame(&ctx, &mut app, DESKTOP, 0.1, vec![]);
+    step_frame(&ctx, &mut app, DESKTOP, 0.2, vec![]);
+
+    let base_panel = app.last_bottom_panel_rect.expect("bottom panel rect");
+    let base_dock = app.last_dock_rect.expect("dock rect");
+    let base_scrubber = app.last_scrubber_rect.expect("scrubber rect");
+    let base_clock = app.last_clock_rect.expect("clock rect");
+    let base_canvas = app.last_canvas_rect.expect("canvas rect");
+
+    assert!(
+        base_scrubber.right() <= base_clock.left() - 6.0,
+        "scrubber ({base_scrubber:?}) must have clean separation before clock ({base_clock:?})"
+    );
+
+    let scrub_center = base_scrubber.center();
+    let scrub_right = pos2(base_scrubber.right() - 4.0, base_scrubber.center().y);
+    let clock_center = base_clock.center();
+
+    // 3. Step across varying digit shapes, tick lengths, PLAY/PAUSE, 0.5x/64x, and stationary hovers.
+    let cases = [
+        ("T8_paused_0.5x", 8usize, false, 0.5f32, None),
+        ("T111_playing_1x", 111, true, 1.0, None),
+        (
+            "T8888_paused_16x_hover_mid",
+            8888,
+            false,
+            16.0,
+            Some(scrub_center),
+        ),
+        (
+            "T10203_playing_64x_hover_right_1",
+            10203,
+            true,
+            64.0,
+            Some(scrub_right),
+        ),
+        (
+            "T10203_playing_64x_hover_right_2",
+            10203,
+            true,
+            64.0,
+            Some(scrub_right),
+        ),
+        (
+            "T10203_paused_0.5x_hover_clock",
+            10203,
+            false,
+            0.5,
+            Some(clock_center),
+        ),
+    ];
+
+    let mut time_s = 0.3;
+    for (name, tick, playing, speed, hover) in cases {
+        app.seek_to_tick(tick);
+        app.is_playing = playing;
+        app.speed = speed;
+        let events = hover
+            .map(|p| vec![Event::PointerMoved(p)])
+            .unwrap_or_default();
+        step_frame(&ctx, &mut app, DESKTOP, time_s, events);
+        time_s += 0.05;
+
+        assert_rect_eq(
+            &format!("{name}/bottom_panel_rect"),
+            base_panel,
+            app.last_bottom_panel_rect.expect("bottom panel"),
+        );
+        assert_rect_eq(
+            &format!("{name}/dock_rect"),
+            base_dock,
+            app.last_dock_rect.expect("dock"),
+        );
+        assert_rect_eq(
+            &format!("{name}/scrubber_rect"),
+            base_scrubber,
+            app.last_scrubber_rect.expect("scrubber"),
+        );
+        assert_rect_eq(
+            &format!("{name}/clock_rect"),
+            base_clock,
+            app.last_clock_rect.expect("clock"),
+        );
+        assert_rect_eq(
+            &format!("{name}/canvas_rect"),
+            base_canvas,
+            app.last_canvas_rect.expect("canvas"),
+        );
+
+        if hover == Some(scrub_center) || hover == Some(scrub_right) {
+            let preview = app
+                .last_timeline_hover_preview_rect
+                .unwrap_or_else(|| panic!("{name}: expected timeline hover preview rect"));
+            assert_eq!(
+                app.last_timeline_hover_preview_order,
+                Some(Order::Tooltip),
+                "{name}: hover preview must render in Order::Tooltip"
+            );
+            assert_eq!(
+                app.last_timeline_hover_preview_interactable,
+                Some(false),
+                "{name}: hover preview must be non-interactive (cannot steal scrubber hover)"
+            );
+            assert!(
+                preview.left() >= DESKTOP.left() + 5.0 && preview.right() <= DESKTOP.right() - 5.0,
+                "{name}: hover preview ({preview:?}) must stay clamped inside screen_rect"
+            );
+            assert!(
+                preview.bottom() <= base_panel.top() - 4.0,
+                "{name}: hover preview ({preview:?}) must sit cleanly ABOVE bottom panel ({base_panel:?})"
             );
         }
     }

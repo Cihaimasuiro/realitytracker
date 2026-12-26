@@ -18,7 +18,7 @@ use crate::canvas::{
 };
 use crate::cli::LaunchArgs;
 use crate::fetch::{AsyncLoader, LoadEvent, EXAMPLES};
-use crate::hud_timeline::{draw_timeline, TimelineInput};
+use crate::hud_timeline::{draw_timeline, panel_exact_height, TimelineInput};
 use crate::hud_top::{draw_top_hud, TopHudInput, TopPopup};
 use crate::inspector::{
     draw_desktop_entity_card, draw_desktop_inspector, draw_mobile_entity_card, draw_mobile_sheet,
@@ -55,8 +55,8 @@ pub struct TrackerApp {
     prev_state: WorldState,
     curr_state: WorldState,
     prev_tickets_snapshot: Option<(i16, i16)>,
-    is_playing: bool,
-    speed: f32,
+    pub is_playing: bool,
+    pub speed: f32,
     interp_alpha: f32,
 
     pub camera: Camera,
@@ -98,8 +98,12 @@ pub struct TrackerApp {
     pub last_top_bar_rect: Option<Rect>,
     pub last_scoreboard_strip_rect: Option<Rect>,
     pub last_dock_rect: Option<Rect>,
+    pub last_bottom_panel_rect: Option<Rect>,
     pub last_scrubber_rect: Option<Rect>,
     pub last_clock_rect: Option<Rect>,
+    pub last_timeline_hover_preview_rect: Option<Rect>,
+    pub last_timeline_hover_preview_order: Option<egui::Order>,
+    pub last_timeline_hover_preview_interactable: Option<bool>,
     pub last_popup_rect: Option<Rect>,
     pub last_sheet_rect: Option<Rect>,
     pub last_detail_card_rect: Option<Rect>,
@@ -236,8 +240,12 @@ impl TrackerApp {
             last_top_bar_rect: None,
             last_scoreboard_strip_rect: None,
             last_dock_rect: None,
+            last_bottom_panel_rect: None,
             last_scrubber_rect: None,
             last_clock_rect: None,
+            last_timeline_hover_preview_rect: None,
+            last_timeline_hover_preview_order: None,
+            last_timeline_hover_preview_interactable: None,
             last_popup_rect: None,
             last_sheet_rect: None,
             last_detail_card_rect: None,
@@ -775,8 +783,12 @@ impl TrackerApp {
 
         self.last_scoreboard_strip_rect = None;
         self.last_dock_rect = None;
+        self.last_bottom_panel_rect = None;
         self.last_scrubber_rect = None;
         self.last_clock_rect = None;
+        self.last_timeline_hover_preview_rect = None;
+        self.last_timeline_hover_preview_order = None;
+        self.last_timeline_hover_preview_interactable = None;
         self.last_popup_rect = None;
         self.last_sheet_rect = None;
         self.last_detail_card_rect = None;
@@ -838,23 +850,32 @@ impl TrackerApp {
         let mut dock_top_y = self.safe_insets.safe_bottom_limit(screen_rect);
         if has_replay {
             let mut tl_actions = Default::default();
+            let exact_h = panel_exact_height(is_mobile, self.safe_insets);
             let dock_resp = Panel::bottom("prdemo_timeline_bar")
+                .exact_size(exact_h)
+                .resizable(false)
                 .frame(egui::Frame::NONE)
                 .show(ui, |ui| {
                     let tl_in = TimelineInput {
                         replay: self.replay.as_ref(),
+                        catalog: &self.catalog,
                         current_tick: self.current_tick,
                         is_playing: self.is_playing,
                         speed: self.speed,
                         is_mobile,
                         mobile_sheet_open: self.mobile_sheet_open,
                         safe_insets: self.safe_insets,
+                        screen_rect,
                     };
                     tl_actions = draw_timeline(ui, &tl_in);
                 });
+            self.last_bottom_panel_rect = tl_actions.panel_rect.or(Some(dock_resp.response.rect));
             self.last_dock_rect = tl_actions.dock_rect;
             self.last_scrubber_rect = tl_actions.scrubber_rect;
             self.last_clock_rect = tl_actions.clock_rect;
+            self.last_timeline_hover_preview_rect = tl_actions.hover_preview_rect;
+            self.last_timeline_hover_preview_order = tl_actions.hover_preview_order;
+            self.last_timeline_hover_preview_interactable = tl_actions.hover_preview_interactable;
             dock_top_y = dock_resp.response.rect.top();
 
             if tl_actions.toggle_play {

@@ -104,13 +104,17 @@ pub fn install(ctx: &Context) {
         "barlow_num".to_owned(),
         Arc::new(FontData::from_static(BARLOW_NUM)),
     );
+    fonts.font_data.insert(
+        "barlow_tabular".to_owned(),
+        Arc::new(FontData::from_owned(enable_barlow_tnum_digits(BARLOW_NUM))),
+    );
     fonts.families.insert(
         FontFamily::Proportional,
         vec!["jost_regular".to_owned(), "jost_semibold".to_owned()],
     );
     fonts.families.insert(
         FontFamily::Monospace,
-        vec!["barlow_num".to_owned(), "jost_semibold".to_owned()],
+        vec!["barlow_tabular".to_owned(), "jost_semibold".to_owned()],
     );
     fonts.families.insert(
         semibold_family(),
@@ -292,6 +296,108 @@ pub fn show_tactical_scroll_rows<R>(
         })
     })
     .inner
+}
+
+/// Patches `BarlowSemiCondensed-SemiBold.ttf`'s in-memory `cmap` format-4 segment for ASCII
+/// digits `U+0030..=U+0039` (`'0'..='9'`) to point to its built-in OpenType `tnum` (tabular
+/// figures) glyph range (`gid + 10`, identical `507` advance width for all 10 digits).
+///
+/// `egui`/`ab_glyph` ignores OpenType GSUB `tnum`, so remapping `cmap` in RAM gives 100%
+/// zero-jitter tabular numerals across every `FontFamily::Monospace` widget at zero extra bytes
+/// while leaving the upstream SIL-OFL font file on disk untouched.
+fn enable_barlow_tnum_digits(ttf: &[u8]) -> Vec<u8> {
+    let mut out = ttf.to_vec();
+    if out.len() < 12 {
+        return out;
+    }
+    let num_tables = u16::from_be_bytes([out[4], out[5]]) as usize;
+    let mut cmap_entry: Option<(usize, usize, usize)> = None;
+    for i in 0..num_tables {
+        let rec = 12 + i * 16;
+        if rec + 16 > out.len() {
+            break;
+        }
+        if &out[rec..rec + 4] == b"cmap" {
+            let off = u32::from_be_bytes([out[rec + 8], out[rec + 9], out[rec + 10], out[rec + 11]])
+                as usize;
+            let len =
+                u32::from_be_bytes([out[rec + 12], out[rec + 13], out[rec + 14], out[rec + 15]])
+                    as usize;
+            if off.saturating_add(len) <= out.len() && len >= 4 {
+                cmap_entry = Some((rec, off, len));
+            }
+            break;
+        }
+    }
+    let Some((rec, cmap_off, cmap_len)) = cmap_entry else {
+        return out;
+    };
+
+    let num_subtables = u16::from_be_bytes([out[cmap_off + 2], out[cmap_off + 3]]) as usize;
+    let mut patched_offsets = Vec::new();
+    for i in 0..num_subtables {
+        let enc = cmap_off + 4 + i * 8;
+        if enc + 8 > cmap_off + cmap_len {
+            break;
+        }
+        let sub_rel =
+            u32::from_be_bytes([out[enc + 4], out[enc + 5], out[enc + 6], out[enc + 7]]) as usize;
+        if patched_offsets.contains(&sub_rel) {
+            continue;
+        }
+        let sub = cmap_off.saturating_add(sub_rel);
+        if sub + 14 > cmap_off + cmap_len {
+            continue;
+        }
+        let fmt = u16::from_be_bytes([out[sub], out[sub + 1]]);
+        if fmt != 4 {
+            continue;
+        }
+        let seg_cnt = (u16::from_be_bytes([out[sub + 6], out[sub + 7]]) / 2) as usize;
+        let end_off = sub + 14;
+        let start_off = end_off + seg_cnt * 2 + 2;
+        let delta_off = start_off + seg_cnt * 2;
+        let ro_off = delta_off + seg_cnt * 2;
+        if ro_off + seg_cnt * 2 > cmap_off + cmap_len {
+            continue;
+        }
+        for s in 0..seg_cnt {
+            let ec = u16::from_be_bytes([out[end_off + s * 2], out[end_off + s * 2 + 1]]);
+            let sc = u16::from_be_bytes([out[start_off + s * 2], out[start_off + s * 2 + 1]]);
+            let ro = u16::from_be_bytes([out[ro_off + s * 2], out[ro_off + s * 2 + 1]]);
+            if sc == 0x0030 && ec == 0x0039 && ro == 0 {
+                let delta_pos = delta_off + s * 2;
+                let delta = i16::from_be_bytes([out[delta_pos], out[delta_pos + 1]]);
+                // BarlowSemiCondensed-SemiBold.ttf maps '0'..'9' -> gid 489..498 (delta=441);
+                // its GSUB `tnum` glyphs sit at gid 499..508 (delta=451, identical 507 advance).
+                if delta == 441 {
+                    let tnum_delta = (delta + 10).to_be_bytes();
+                    out[delta_pos] = tnum_delta[0];
+                    out[delta_pos + 1] = tnum_delta[1];
+                    patched_offsets.push(sub_rel);
+                }
+            }
+        }
+    }
+
+    if !patched_offsets.is_empty() {
+        // Recompute TTF table checksum for the patched `cmap` table.
+        let mut sum: u32 = 0;
+        let mut idx = cmap_off;
+        let end = cmap_off + cmap_len;
+        while idx < end {
+            let b0 = out[idx];
+            let b1 = if idx + 1 < end { out[idx + 1] } else { 0 };
+            let b2 = if idx + 2 < end { out[idx + 2] } else { 0 };
+            let b3 = if idx + 3 < end { out[idx + 3] } else { 0 };
+            sum = sum.wrapping_add(u32::from_be_bytes([b0, b1, b2, b3]));
+            idx += 4;
+        }
+        let csum = sum.to_be_bytes();
+        out[rec + 4..rec + 8].copy_from_slice(&csum);
+    }
+
+    out
 }
 
 /// 100% opaque `#080B0E` frame with `#3A434E` 1px border (zero bleed-through).

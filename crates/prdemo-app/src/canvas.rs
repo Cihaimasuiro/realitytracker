@@ -1066,7 +1066,7 @@ fn draw_canvas_corner_hud(
 ) -> bool {
     let mut fit_clicked = false;
     let h = if ctx.is_mobile { 32.0 } else { 22.0 };
-    let y = canvas.bottom() - h - 8.0;
+    let y = canvas.bottom() - h - 10.0;
     let mut right_x = canvas.right() - 8.0;
 
     // 1. FIT reset button
