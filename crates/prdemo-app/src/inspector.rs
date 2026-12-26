@@ -6,9 +6,9 @@
 use std::collections::BTreeSet;
 
 use eframe::egui::{
-    pos2, text::LayoutJob, vec2, Align, Align2, Area, Color32, CornerRadius, FontId, Frame, Id,
-    Image, Layout, Margin, Order, Rect, RichText, ScrollArea, Sense, Slider, Stroke, StrokeKind,
-    TextEdit, TextFormat, TextureId, Ui,
+    pos2, scroll_area::ScrollBarVisibility, text::LayoutJob, vec2, Align, Align2, Area, Color32,
+    CornerRadius, FontId, Frame, Id, Image, Layout, Margin, Order, Rect, RichText, Sense, Slider,
+    Stroke, StrokeKind, TextEdit, TextFormat, TextureId, Ui,
 };
 use prdemo_assets::AssetCatalog;
 use prdemo_core::{world_to_pr_grid, KillEvent, Replay, Team, WorldState};
@@ -78,9 +78,17 @@ pub struct InspectorActions {
     pub close_mobile_sheet: bool,
     pub inspector_panel_rect: Option<Rect>,
     pub squad_action_max_x: Option<f32>,
+    pub squad_kit_icons_drawn: usize,
+    pub scroll_viewport_rect: Option<Rect>,
+    pub scroll_widget_max_x: Option<f32>,
+    pub scoreboard_scroll_checks: Vec<(Rect, f32)>,
     pub sheet_rect: Option<Rect>,
     pub detail_card_rect: Option<Rect>,
     pub first_feed_row_rect: Option<Rect>,
+}
+
+fn record_max_x(dst: &mut Option<f32>, max_x: f32) {
+    *dst = Some(dst.map_or(max_x, |prev| prev.max(max_x)));
 }
 
 pub struct InspectorState<'a> {
@@ -412,10 +420,12 @@ fn draw_entity_card_contents(
                 ui.add_space(4.0);
                 theme::section_header(ui, "CREW");
                 ui.add_space(2.0);
-                ScrollArea::vertical()
-                    .id_salt("card_veh_crew")
-                    .max_height(if is_mobile { 64.0 } else { 96.0 })
-                    .show(ui, |ui| {
+                theme::show_tactical_scroll(
+                    ui,
+                    theme::tactical_scroll("card_veh_crew")
+                        .auto_shrink([false, true])
+                        .max_height(if is_mobile { 64.0 } else { 96.0 }),
+                    |ui| {
                         ui.horizontal_wrapped(|ui| {
                             for &pid in &v.passengers {
                                 if let Some(p) = world.players.get(&pid) {
@@ -435,7 +445,8 @@ fn draw_entity_card_contents(
                                 }
                             }
                         });
-                    });
+                    },
+                );
             }
         }
         Selection::Player(pid) => {
@@ -470,18 +481,31 @@ fn draw_entity_card_contents(
 
             let grid = world_to_pr_grid(f32::from(p.pos.x), f32::from(p.pos.z), map_size_km)
                 .unwrap_or_else(|| "---".to_owned());
-            ui.label(
-                RichText::new(format!(
-                    "{} · SQ {} · {} · HP {} · {grid}",
-                    p.team.label(),
-                    p.squad,
-                    short_kit(&p.kit),
-                    p.health
-                ))
-                .monospace()
-                .size(10.5)
-                .color(theme::MUTED),
-            );
+            ui.horizontal(|ui| {
+                let (icon_rect, icon_resp) =
+                    ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                paint_kit_icon(
+                    ui.painter(),
+                    st.catalog,
+                    st.atlas_tex,
+                    &p.kit,
+                    p.is_alive,
+                    icon_rect,
+                );
+                icon_resp.on_hover_text(short_kit(&p.kit));
+                ui.label(
+                    RichText::new(format!(
+                        "{} · SQ {} · {} · HP {} · {grid}",
+                        p.team.label(),
+                        p.squad,
+                        short_kit(&p.kit),
+                        p.health
+                    ))
+                    .monospace()
+                    .size(10.5)
+                    .color(theme::MUTED),
+                );
+            });
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(format!(
@@ -558,11 +582,14 @@ fn draw_entity_card_contents(
                 ui.add_space(6.0);
                 theme::section_header(ui, "COMBAT LOG (CLICK DEATH = -5s REPLAY)");
                 ui.add_space(3.0);
-                ScrollArea::vertical()
-                    .id_salt("card_player_combat_log")
-                    .max_height(118.0)
-                    .show(ui, |ui| {
-                        let log_w = (ui.available_width() - 10.0).max(160.0);
+                theme::show_tactical_scroll(
+                    ui,
+                    theme::tactical_scroll("card_player_combat_log")
+                        .auto_shrink([false, true])
+                        .max_height(118.0),
+                    |ui| {
+                        let log_w = ui.available_width().max(150.0);
+                        ui.set_max_width(log_w);
                         for &k_idx in full_prof.kill_event_indices.iter().rev() {
                             let Some(k) = replay.events.kills.get(k_idx) else {
                                 continue;
@@ -654,7 +681,8 @@ fn draw_entity_card_contents(
                                 actions.jump_to_kill = Some((k_idx, pre_roll));
                             }
                         }
-                    });
+                    },
+                );
             }
         }
         Selection::Projectile(track_id) => {
@@ -824,12 +852,16 @@ pub fn draw_scoreboard_modal(
 
                 let body_h = (modal_h - 102.0).max(100.0);
                 if is_mobile || modal_w < 700.0 {
-                    ScrollArea::vertical()
-                        .id_salt("sb_mobile_scroll")
-                        .max_height(body_h)
-                        .show(ui, |ui| {
-                            let table_w = (modal_w - 38.0).max(220.0);
-                            draw_sb_team_table(
+                    let out = theme::show_tactical_scroll(
+                        ui,
+                        theme::tactical_scroll("sb_mobile_scroll")
+                            .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
+                            .max_height(body_h),
+                        |ui| {
+                            let table_w = ui.available_width().max(220.0);
+                            ui.set_max_width(table_w);
+                            let mut max_x: Option<f32> = None;
+                            if let Some(x) = draw_sb_team_table(
                                 ui,
                                 table_w,
                                 &replay.details.opfor_team,
@@ -839,9 +871,11 @@ pub fn draw_scoreboard_modal(
                                 world,
                                 &mut actions,
                                 &mut close,
-                            );
+                            ) {
+                                record_max_x(&mut max_x, x);
+                            }
                             ui.add_space(10.0);
-                            draw_sb_team_table(
+                            if let Some(x) = draw_sb_team_table(
                                 ui,
                                 table_w,
                                 &replay.details.blufor_team,
@@ -851,20 +885,30 @@ pub fn draw_scoreboard_modal(
                                 world,
                                 &mut actions,
                                 &mut close,
-                            );
-                        });
+                            ) {
+                                record_max_x(&mut max_x, x);
+                            }
+                            max_x
+                        },
+                    );
+                    if let Some(max_x) = out.inner {
+                        actions.scoreboard_scroll_checks.push((out.inner_rect, max_x));
+                    }
                 } else {
                     let col_w = ((modal_w - 40.0) * 0.5).max(300.0);
-                    let table_w = (col_w - 14.0).max(280.0);
                     ui.horizontal_top(|ui| {
                         ui.allocate_ui_with_layout(
                             vec2(col_w, body_h),
                             Layout::top_down(Align::LEFT),
                             |ui| {
-                                ScrollArea::vertical()
-                                    .id_salt("sb_opfor_scroll")
-                                    .max_height(body_h)
-                                    .show(ui, |ui| {
+                                let out = theme::show_tactical_scroll(
+                                    ui,
+                                    theme::tactical_scroll("sb_opfor_scroll")
+                                        .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
+                                        .max_height(body_h),
+                                    |ui| {
+                                        let table_w = ui.available_width().max(240.0);
+                                        ui.set_max_width(table_w);
                                         draw_sb_team_table(
                                             ui,
                                             table_w,
@@ -875,8 +919,12 @@ pub fn draw_scoreboard_modal(
                                             world,
                                             &mut actions,
                                             &mut close,
-                                        );
-                                    });
+                                        )
+                                    },
+                                );
+                                if let Some(max_x) = out.inner {
+                                    actions.scoreboard_scroll_checks.push((out.inner_rect, max_x));
+                                }
                             },
                         );
                         ui.add_space(10.0);
@@ -884,10 +932,14 @@ pub fn draw_scoreboard_modal(
                             vec2(col_w, body_h),
                             Layout::top_down(Align::LEFT),
                             |ui| {
-                                ScrollArea::vertical()
-                                    .id_salt("sb_blufor_scroll")
-                                    .max_height(body_h)
-                                    .show(ui, |ui| {
+                                let out = theme::show_tactical_scroll(
+                                    ui,
+                                    theme::tactical_scroll("sb_blufor_scroll")
+                                        .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
+                                        .max_height(body_h),
+                                    |ui| {
+                                        let table_w = ui.available_width().max(240.0);
+                                        ui.set_max_width(table_w);
                                         draw_sb_team_table(
                                             ui,
                                             table_w,
@@ -898,8 +950,12 @@ pub fn draw_scoreboard_modal(
                                             world,
                                             &mut actions,
                                             &mut close,
-                                        );
-                                    });
+                                        )
+                                    },
+                                );
+                                if let Some(max_x) = out.inner {
+                                    actions.scoreboard_scroll_checks.push((out.inner_rect, max_x));
+                                }
                             },
                         );
                     });
@@ -932,7 +988,8 @@ fn draw_sb_team_table(
     world: &WorldState,
     actions: &mut InspectorActions,
     close: &mut bool,
-) {
+) -> Option<f32> {
+    let mut max_right_x: Option<f32> = None;
     ui.label(
         RichText::new(format!(
             "{} · {}  ({})  —  {} TICKETS",
@@ -968,6 +1025,7 @@ fn draw_sb_team_table(
     // Header row with subtle hairline bottom divider
     let hdr_h = 18.0;
     let (hdr_rect, _) = ui.allocate_exact_size(vec2(table_w, hdr_h), Sense::hover());
+    record_max_x(&mut max_right_x, hdr_rect.right());
     let hp = ui.painter();
     hp.rect_filled(hdr_rect, CornerRadius::ZERO, theme::SURFACE);
     hp.hline(
@@ -1015,6 +1073,7 @@ fn draw_sb_team_table(
 
     for r in rows {
         let (rect, resp) = ui.allocate_exact_size(vec2(table_w, row_h), Sense::click());
+        record_max_x(&mut max_right_x, rect.right());
         let p = ui.painter();
         let bg = if resp.hovered() {
             theme::IDLE_TILE
@@ -1121,6 +1180,7 @@ fn draw_sb_team_table(
             *close = true;
         }
     }
+    max_right_x
 }
 
 /// Layouts a single line of text truncated cleanly with `"..."` when wider than `max_w`.
@@ -1289,12 +1349,15 @@ fn draw_squads_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
     let kd_w = 38.0f32;
     let gap = 4.0f32;
 
-    ScrollArea::vertical()
-        .id_salt("squads_scroll")
-        .show(ui, |ui| {
-            // Reserve 14px on the right for the vertical scrollbar so squad borders, [P], and [F]
-            // NEVER clip against the panel's right edge!
-            let content_w = (ui.available_width() - 14.0).max(160.0);
+    let out = theme::show_tactical_scroll(
+        ui,
+        theme::tactical_scroll("squads_scroll")
+            .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible),
+        |ui| {
+            // Post-gutter + post-right-padding width from `tactical_scroll` — guaranteed strictly
+            // clear of the solid scrollbar track!
+            let content_w = ui.available_width().max(140.0);
+            ui.set_max_width(content_w);
 
             for (team, team_code) in [
                 (Team::Opfor, replay.details.opfor_team.as_str()),
@@ -1347,14 +1410,39 @@ fn draw_squads_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
 
                     let is_sq_sel = st.selected_squad == Some((team, squad_num));
                     if squad_num > 0 {
-                        if ui
-                            .add(theme::tile(
-                                is_sq_sel,
-                                &sq_label,
-                                vec2(content_w, if st.is_mobile { 34.0 } else { 20.0 }),
-                            ))
-                            .clicked()
-                        {
+                        let sq_h = if st.is_mobile { 34.0 } else { 20.0 };
+                        let (sq_rect, sq_resp) =
+                            ui.allocate_exact_size(vec2(content_w, sq_h), Sense::click());
+                        record_max_x(&mut actions.scroll_widget_max_x, sq_rect.right());
+                        let (fill, stroke, fg) = if is_sq_sel || sq_resp.hovered() {
+                            (theme::INVERTED_BG, theme::INVERTED_BG, theme::INVERTED_FG)
+                        } else {
+                            (theme::IDLE_TILE, theme::HAIRLINE, theme::TEXT)
+                        };
+                        let painter = ui.painter();
+                        painter.rect(
+                            sq_rect,
+                            CornerRadius::ZERO,
+                            fill,
+                            Stroke::new(1.0, stroke),
+                            StrokeKind::Inside,
+                        );
+                        let sq_g = layout_ellipsized(
+                            painter,
+                            &sq_label,
+                            FontId::new(11.5, theme::semibold_family()),
+                            fg,
+                            (sq_rect.width() - 12.0).max(32.0),
+                        );
+                        painter.galley(
+                            pos2(
+                                sq_rect.left() + 6.0,
+                                sq_rect.center().y - sq_g.size().y * 0.5,
+                            ),
+                            sq_g,
+                            fg,
+                        );
+                        if sq_resp.clicked() {
                             actions.toggle_squad = Some((team, squad_num));
                         }
                     } else {
@@ -1371,8 +1459,8 @@ fn draw_squads_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
                         let is_fol = st.follow == Some(FollowTarget::Player(p.id));
                         let is_pin = st.pinned_player == Some(p.id);
 
-                        // Allocate exact row width (`content_w`) and anchor `[F]`, `[P]`, and `K/D`
-                        // strictly from the right edge so they can NEVER overflow or clip!
+                        // Allocate exact post-gutter width (`content_w`) and anchor `[F]`, `[P]`,
+                        // and `K/D` strictly right-to-left so they never touch the scrollbar!
                         let (row_rect, _) =
                             ui.allocate_exact_size(vec2(content_w, row_h), Sense::hover());
 
@@ -1393,12 +1481,9 @@ fn draw_squads_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
                             ),
                         );
 
-                        // Record rightmost button x for headless zero-clipping regression tests
-                        actions.squad_action_max_x = Some(
-                            actions
-                                .squad_action_max_x
-                                .map_or(f_rect.right(), |prev| prev.max(f_rect.right())),
-                        );
+                        // Record rightmost button x for headless zero-overlap regression tests
+                        record_max_x(&mut actions.squad_action_max_x, f_rect.right());
+                        record_max_x(&mut actions.scroll_widget_max_x, f_rect.right());
 
                         // Name hit area
                         let name_resp = ui.interact(
@@ -1426,7 +1511,27 @@ fn draw_squads_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
                         } else {
                             theme::MUTED
                         };
-                        let mut text_x = name_rect.left() + 4.0;
+                        // Fixed 16×16 kit icon slot keeps every name vertically aligned.
+                        let icon_rect = Rect::from_center_size(
+                            pos2(name_rect.left() + 10.0, name_rect.center().y),
+                            vec2(16.0, 16.0),
+                        );
+                        paint_kit_icon(
+                            painter,
+                            st.catalog,
+                            st.atlas_tex,
+                            &p.kit,
+                            p.is_alive,
+                            icon_rect,
+                        );
+                        actions.squad_kit_icons_drawn += 1;
+                        ui.interact(
+                            icon_rect,
+                            ui.scope_id().with(("sq_kit", p.id)),
+                            Sense::hover(),
+                        )
+                        .on_hover_text(short_kit(&p.kit));
+                        let mut text_x = icon_rect.right() + 5.0;
                         if p.is_squad_leader {
                             let sl_g = painter.layout_no_wrap(
                                 "SL ".to_owned(),
@@ -1497,7 +1602,47 @@ fn draw_squads_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
                 }
                 ui.add_space(6.0);
             }
-        });
+        },
+    );
+    actions.scroll_viewport_rect = Some(out.inner_rect);
+}
+
+/// Paints a PR:BF2 kit role sprite from the HD atlas: full contrast when alive, muted gray when
+/// dead/incap, and a dim placeholder slot when the player has no kit yet.
+fn paint_kit_icon(
+    painter: &eframe::egui::Painter,
+    catalog: &AssetCatalog,
+    atlas_tex: Option<TextureId>,
+    kit: &str,
+    is_alive: bool,
+    rect: Rect,
+) {
+    let uv = (!kit.trim().is_empty())
+        .then(|| catalog.sprite_uv(catalog.kit_icon(kit).0))
+        .flatten();
+    match (atlas_tex, uv) {
+        (Some(tex), Some((uv0, uv1, _, _))) => {
+            let tint = if is_alive {
+                theme::TEXT
+            } else {
+                theme::MUTED.gamma_multiply(0.6)
+            };
+            painter.image(
+                tex,
+                rect,
+                Rect::from_min_max(pos2(uv0[0], uv0[1]), pos2(uv1[0], uv1[1])),
+                tint,
+            );
+        }
+        _ => {
+            painter.rect_stroke(
+                rect.shrink(3.0),
+                CornerRadius::ZERO,
+                Stroke::new(1.0, theme::HAIRLINE),
+                StrokeKind::Inside,
+            );
+        }
+    }
 }
 
 fn paint_mini_action_tile(
@@ -1772,12 +1917,15 @@ fn draw_feed_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspect
         return;
     }
 
-    ScrollArea::vertical().id_salt("feed_scroll").show_rows(
+    let out = theme::show_tactical_scroll_rows(
         ui,
+        theme::tactical_scroll("feed_scroll")
+            .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible),
         row_h,
         rows.len(),
         |ui, row_range| {
-            let row_w = (ui.available_width() - 12.0).max(150.0);
+            let row_w = ui.available_width().max(140.0);
+            ui.set_max_width(row_w);
             for row in &rows[row_range] {
                 let is_future = row.tick > st.current_tick;
                 let clock = replay.elapsed_clock_at_tick(row.tick);
@@ -1835,6 +1983,7 @@ fn draw_feed_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspect
                 if let Some(tip) = &row.raw_weapon_tooltip {
                     btn = btn.on_hover_text(tip);
                 }
+                record_max_x(&mut actions.scroll_widget_max_x, btn.rect.right());
                 if actions.first_feed_row_rect.is_none() {
                     actions.first_feed_row_rect = Some(btn.rect);
                 }
@@ -1851,6 +2000,7 @@ fn draw_feed_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspect
             }
         },
     );
+    actions.scroll_viewport_rect = Some(out.inner_rect);
 }
 
 fn draw_assets_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut InspectorActions) {
@@ -1894,43 +2044,49 @@ fn draw_assets_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
     ui.add_space(4.0);
 
     let row_h = if st.is_mobile { 40.0 } else { 22.0 };
-    ScrollArea::vertical()
-        .id_salt("assets_scroll")
-        .show(ui, |ui| {
-            let content_w = (ui.available_width() - 12.0).max(150.0);
+    let out = theme::show_tactical_scroll(
+        ui,
+        theme::tactical_scroll("assets_scroll")
+            .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible),
+        |ui| {
+            let content_w = ui.available_width().max(140.0);
+            ui.set_max_width(content_w);
 
             if *st.assets_tab == AssetsSubTab::Destroyed {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("DESTROYED VEHICLES")
-                            .family(theme::semibold_family())
-                            .size(10.5)
-                            .color(theme::MUTED),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let sh = if st.is_mobile { 32.0 } else { 20.0 };
-                        if ui
-                            .add(theme::tile(
+                let sh = if st.is_mobile { 32.0 } else { 20.0 };
+                ui.allocate_ui_with_layout(
+                    vec2(content_w, sh),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.label(
+                            RichText::new("DESTROYED VEHICLES")
+                                .family(theme::semibold_family())
+                                .size(10.5)
+                                .color(theme::MUTED),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let all_r = ui.add(theme::tile(
                                 *st.destroyed_scope == FeedScope::All,
                                 "ALL",
                                 vec2(36.0, sh),
-                            ))
-                            .clicked()
-                        {
-                            *st.destroyed_scope = FeedScope::All;
-                        }
-                        if ui
-                            .add(theme::tile(
-                                *st.destroyed_scope == FeedScope::Live,
-                                "LIVE",
-                                vec2(40.0, sh),
-                            ))
-                            .clicked()
-                        {
-                            *st.destroyed_scope = FeedScope::Live;
-                        }
-                    });
-                });
+                            ));
+                            record_max_x(&mut actions.scroll_widget_max_x, all_r.rect.right());
+                            if all_r.clicked() {
+                                *st.destroyed_scope = FeedScope::All;
+                            }
+                            if ui
+                                .add(theme::tile(
+                                    *st.destroyed_scope == FeedScope::Live,
+                                    "LIVE",
+                                    vec2(40.0, sh),
+                                ))
+                                .clicked()
+                            {
+                                *st.destroyed_scope = FeedScope::Live;
+                            }
+                        });
+                    },
+                );
                 ui.add_space(4.0);
 
                 let slice = if *st.destroyed_scope == FeedScope::Live {
@@ -1983,6 +2139,7 @@ fn draw_assets_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
                                 .min_size(vec2(content_w, row_h)),
                         )
                         .on_hover_text(format!("Template: {}", vd.vehicle_template));
+                    record_max_x(&mut actions.scroll_widget_max_x, btn.rect.right());
                     if btn.clicked() {
                         actions.jump_to_event = Some((
                             vd.tick,
@@ -1996,7 +2153,7 @@ fn draw_assets_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
                 return;
             }
 
-            // Active vehicles & deployables WITH live crew names underneath
+            // Active vehicles & deployables WITH right-anchored `[F]` + live crew names underneath
             theme::section_header(ui, "VEHICLES & EMPLACEMENTS");
             ui.add_space(4.0);
             let mut vehs: Vec<_> = world
@@ -2023,54 +2180,101 @@ fn draw_assets_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
                 let meta = st.catalog.vehicle_meta(&v.template);
                 let is_sel = st.selection == Selection::Vehicle(v.id);
                 let is_fol = st.follow == Some(FollowTarget::Vehicle(v.id));
-                ui.horizontal(|ui| {
-                    let lbl = format!(
-                        "{} [{}]  HP {}/{}",
-                        meta.display_name,
-                        v.passengers.len(),
-                        v.health,
-                        v.max_health
-                    );
-                    let btn = ui.add(
-                        eframe::egui::Button::new(RichText::new(lbl).monospace().size(11.0).color(
-                            if is_sel {
-                                theme::SELECTED_ACCENT
-                            } else {
-                                theme::team_color(v.team)
-                            },
-                        ))
-                        .fill(if is_sel {
-                            theme::IDLE_TILE
+
+                // Pixel-locked right-to-left geometry inside `content_w` so long vehicle names
+                // truncate with `...` and `[F]` NEVER collides with the scrollbar gutter!
+                let (row_rect, _) = ui.allocate_exact_size(vec2(content_w, row_h), Sense::hover());
+                let f_rect =
+                    Rect::from_min_max(pos2(row_rect.right() - f_w, row_rect.top()), row_rect.max);
+                let veh_rect = Rect::from_min_max(
+                    row_rect.min,
+                    pos2(
+                        (f_rect.left() - 4.0).max(row_rect.left() + 60.0),
+                        row_rect.bottom(),
+                    ),
+                );
+                record_max_x(&mut actions.scroll_widget_max_x, f_rect.right());
+
+                let veh_resp = ui
+                    .interact(
+                        veh_rect,
+                        ui.scope_id().with(("asset_veh", v.id)),
+                        Sense::click(),
+                    )
+                    .on_hover_text(format!("{} ({})", meta.display_name, v.template));
+                let f_resp = ui
+                    .interact(
+                        f_rect,
+                        ui.scope_id().with(("asset_fol", v.id)),
+                        Sense::click(),
+                    )
+                    .on_hover_text("Follow vehicle");
+
+                let painter = ui.painter();
+                let (bg, fg) = if veh_resp.hovered() {
+                    (theme::INVERTED_BG, theme::INVERTED_FG)
+                } else if is_sel {
+                    (theme::IDLE_TILE, theme::SELECTED_ACCENT)
+                } else {
+                    (theme::INSET, theme::team_color(v.team))
+                };
+                painter.rect(
+                    veh_rect,
+                    CornerRadius::ZERO,
+                    bg,
+                    Stroke::new(
+                        1.0,
+                        if veh_resp.hovered() {
+                            theme::INVERTED_BG
                         } else {
-                            theme::INSET
-                        })
-                        .stroke(Stroke::new(1.0, theme::HAIRLINE))
-                        .corner_radius(CornerRadius::ZERO)
-                        .min_size(vec2((content_w - f_w - 6.0).max(110.0), row_h)),
-                    );
-                    if btn.clicked() {
-                        actions.select_entity = Some(Selection::Vehicle(v.id));
-                        if v.has_pos {
-                            actions.focus_world =
-                                Some((f32::from(v.pos.x), f32::from(v.pos.z), true));
-                        }
-                        if st.is_mobile {
-                            actions.close_mobile_sheet = true;
-                        }
+                            theme::HAIRLINE
+                        },
+                    ),
+                    StrokeKind::Inside,
+                );
+                let lbl = format!(
+                    "{} [{}]  HP {}/{}",
+                    meta.display_name,
+                    v.passengers.len(),
+                    v.health,
+                    v.max_health
+                );
+                let g = layout_ellipsized(
+                    painter,
+                    &lbl,
+                    FontId::monospace(11.0),
+                    fg,
+                    (veh_rect.width() - 10.0).max(32.0),
+                );
+                painter.galley(
+                    pos2(
+                        veh_rect.left() + 6.0,
+                        veh_rect.center().y - g.size().y * 0.5,
+                    ),
+                    g,
+                    fg,
+                );
+
+                paint_mini_action_tile(painter, f_rect, "F", is_fol, f_resp.hovered());
+
+                if veh_resp.clicked() {
+                    actions.select_entity = Some(Selection::Vehicle(v.id));
+                    if v.has_pos {
+                        actions.focus_world = Some((f32::from(v.pos.x), f32::from(v.pos.z), true));
                     }
-                    if ui
-                        .add(theme::tile(is_fol, "F", vec2(f_w, row_h)))
-                        .on_hover_text("Follow vehicle")
-                        .clicked()
-                    {
-                        actions.select_entity = Some(Selection::Vehicle(v.id));
-                        actions.follow_target = Some(if is_fol {
-                            None
-                        } else {
-                            Some(FollowTarget::Vehicle(v.id))
-                        });
+                    if st.is_mobile {
+                        actions.close_mobile_sheet = true;
                     }
-                });
+                }
+                if f_resp.clicked() {
+                    actions.select_entity = Some(Selection::Vehicle(v.id));
+                    actions.follow_target = Some(if is_fol {
+                        None
+                    } else {
+                        Some(FollowTarget::Vehicle(v.id))
+                    });
+                }
+
                 if !v.passengers.is_empty() {
                     let crew_names: Vec<String> = v
                         .passengers
@@ -2105,10 +2309,15 @@ fn draw_assets_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
                     )
                     .unwrap_or_else(|| "---".to_owned());
                     let lbl = format!("FOB #{} ({})  {grid}", fob.id, fob.team.label());
-                    if ui
-                        .add(theme::action(&lbl, vec2(content_w, row_h)))
-                        .clicked()
-                    {
+                    let r = draw_ellipsized_row_button(
+                        ui,
+                        ("asset_fob", fob.id),
+                        &lbl,
+                        content_w,
+                        row_h,
+                    );
+                    record_max_x(&mut actions.scroll_widget_max_x, r.rect.right());
+                    if r.clicked() {
                         actions.focus_world =
                             Some((f32::from(fob.pos.x), f32::from(fob.pos.z), true));
                         if st.is_mobile {
@@ -2136,10 +2345,15 @@ fn draw_assets_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
                         flag.team.label(),
                         flag.radius
                     );
-                    if ui
-                        .add(theme::action(&lbl, vec2(content_w, row_h)))
-                        .clicked()
-                    {
+                    let r = draw_ellipsized_row_button(
+                        ui,
+                        ("asset_flag", flag.id),
+                        &lbl,
+                        content_w,
+                        row_h,
+                    );
+                    record_max_x(&mut actions.scroll_widget_max_x, r.rect.right());
+                    if r.clicked() {
                         actions.focus_world =
                             Some((f32::from(flag.pos.x), f32::from(flag.pos.z), true));
                         if st.is_mobile {
@@ -2148,20 +2362,66 @@ fn draw_assets_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
                     }
                 }
             }
-        });
+        },
+    );
+    actions.scroll_viewport_rect = Some(out.inner_rect);
+}
+
+fn draw_ellipsized_row_button(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash,
+    label: &str,
+    width: f32,
+    height: f32,
+) -> eframe::egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    let _ = id_salt;
+    let painter = ui.painter();
+    let (fill, stroke, fg) = if resp.hovered() {
+        (theme::INVERTED_BG, theme::INVERTED_BG, theme::INVERTED_FG)
+    } else {
+        (theme::IDLE_TILE, theme::HAIRLINE, theme::TEXT)
+    };
+    painter.rect(
+        rect,
+        CornerRadius::ZERO,
+        fill,
+        Stroke::new(1.0, stroke),
+        StrokeKind::Inside,
+    );
+    let g = layout_ellipsized(
+        painter,
+        label,
+        FontId::new(11.5, theme::semibold_family()),
+        fg,
+        (rect.width() - 12.0).max(32.0),
+    );
+    painter.galley(
+        pos2(rect.left() + 6.0, rect.center().y - g.size().y * 0.5),
+        g,
+        fg,
+    );
+    resp
 }
 
 fn draw_layers_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut InspectorActions) {
     let h = if st.is_mobile { 40.0 } else { 24.0 };
-    ScrollArea::vertical()
-        .id_salt("layers_scroll")
-        .show(ui, |ui| {
+    let out = theme::show_tactical_scroll(
+        ui,
+        theme::tactical_scroll("layers_scroll")
+            .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible),
+        |ui| {
+            let content_w = ui.available_width().max(140.0);
+            ui.set_max_width(content_w);
+
             theme::section_header(ui, "TACTICAL OVERLAYS");
             ui.add_space(4.0);
 
             ui.horizontal_wrapped(|ui| {
                 let mut flag = |v: &mut bool, lbl: &str| {
-                    if theme::toggle_tile(ui, *v, lbl, vec2(0.0, h)).clicked() {
+                    let r = theme::toggle_tile(ui, *v, lbl, vec2(0.0, h));
+                    record_max_x(&mut actions.scroll_widget_max_x, r.rect.right());
+                    if r.clicked() {
                         *v = !*v;
                     }
                 };
@@ -2193,14 +2453,13 @@ fn draw_layers_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
                     KillLineMode::SelectedPlayer,
                     KillLineMode::AllMatch,
                 ] {
-                    if ui
-                        .add(theme::tile(
-                            st.layers.kill_line_mode == mode,
-                            mode.label(),
-                            vec2(44.0, h),
-                        ))
-                        .clicked()
-                    {
+                    let r = ui.add(theme::tile(
+                        st.layers.kill_line_mode == mode,
+                        mode.label(),
+                        vec2(44.0, h),
+                    ));
+                    record_max_x(&mut actions.scroll_widget_max_x, r.rect.right());
+                    if r.clicked() {
                         st.layers.kill_line_mode = mode;
                         st.layers.draw_kill_lines = true;
                     }
@@ -2217,14 +2476,13 @@ fn draw_layers_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
                     TrailMode::Seconds120,
                     TrailMode::CurrentLife,
                 ] {
-                    if ui
-                        .add(theme::tile(
-                            st.layers.trail_mode == mode,
-                            mode.label(),
-                            vec2(52.0, h),
-                        ))
-                        .clicked()
-                    {
+                    let r = ui.add(theme::tile(
+                        st.layers.trail_mode == mode,
+                        mode.label(),
+                        vec2(52.0, h),
+                    ));
+                    record_max_x(&mut actions.scroll_widget_max_x, r.rect.right());
+                    if r.clicked() {
                         st.layers.trail_mode = mode;
                     }
                 }
@@ -2238,21 +2496,23 @@ fn draw_layers_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
                         .size(10.5)
                         .color(theme::MUTED),
                 );
-                ui.add(Slider::new(&mut st.layers.ui_scale, 0.5..=2.2).step_by(0.05));
+                let sr = ui.add(Slider::new(&mut st.layers.ui_scale, 0.5..=2.2).step_by(0.05));
+                record_max_x(&mut actions.scroll_widget_max_x, sr.rect.right());
             });
 
             ui.add_space(8.0);
             theme::section_header(ui, "BOOKMARKS");
             ui.add_space(4.0);
             if let Some(replay) = st.replay {
-                let content_w = (ui.available_width() - 12.0).max(150.0);
                 ui.horizontal(|ui| {
                     ui.add(
                         TextEdit::singleline(st.bookmark_draft)
                             .hint_text("Note at current tick...")
                             .desired_width((content_w - 60.0).max(80.0)),
                     );
-                    if ui.add(theme::tile(true, "ADD", vec2(54.0, h))).clicked() {
+                    let add_r = ui.add(theme::tile(true, "ADD", vec2(54.0, h)));
+                    record_max_x(&mut actions.scroll_widget_max_x, add_r.rect.right());
+                    if add_r.clicked() {
                         let note = if st.bookmark_draft.trim().is_empty() {
                             format!("Mark @ {}", replay.elapsed_clock_at_tick(st.current_tick))
                         } else {
@@ -2264,19 +2524,61 @@ fn draw_layers_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
                 });
                 ui.add_space(4.0);
                 for (idx, bm) in replay.events.bookmarks.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        let lbl =
-                            format!("{}  {}", replay.elapsed_clock_at_tick(bm.tick), bm.comment);
-                        if ui
-                            .add(theme::action(&lbl, vec2((content_w - 32.0).max(100.0), h)))
-                            .clicked()
-                        {
-                            actions.jump_to_event = Some((bm.tick, None));
-                        }
-                        if ui.add(theme::action("X", vec2(26.0, h))).clicked() {
-                            actions.remove_bookmark = Some(idx);
-                        }
-                    });
+                    let (row_rect, _) = ui.allocate_exact_size(vec2(content_w, h), Sense::hover());
+                    let x_w = if st.is_mobile { 36.0 } else { 26.0 };
+                    let x_rect = Rect::from_min_max(
+                        pos2(row_rect.right() - x_w, row_rect.top()),
+                        row_rect.max,
+                    );
+                    let bm_rect = Rect::from_min_max(
+                        row_rect.min,
+                        pos2(
+                            (x_rect.left() - 4.0).max(row_rect.left() + 60.0),
+                            row_rect.bottom(),
+                        ),
+                    );
+                    record_max_x(&mut actions.scroll_widget_max_x, x_rect.right());
+                    let bm_resp = ui.interact(
+                        bm_rect,
+                        ui.scope_id().with(("bm_jump", idx)),
+                        Sense::click(),
+                    );
+                    let x_resp = ui
+                        .interact(x_rect, ui.scope_id().with(("bm_del", idx)), Sense::click())
+                        .on_hover_text("Remove bookmark");
+                    let painter = ui.painter();
+                    let (fill, stroke, fg) = if bm_resp.hovered() {
+                        (theme::INVERTED_BG, theme::INVERTED_BG, theme::INVERTED_FG)
+                    } else {
+                        (theme::IDLE_TILE, theme::HAIRLINE, theme::TEXT)
+                    };
+                    painter.rect(
+                        bm_rect,
+                        CornerRadius::ZERO,
+                        fill,
+                        Stroke::new(1.0, stroke),
+                        StrokeKind::Inside,
+                    );
+                    let lbl = format!("{}  {}", replay.elapsed_clock_at_tick(bm.tick), bm.comment);
+                    let g = layout_ellipsized(
+                        painter,
+                        &lbl,
+                        FontId::new(11.0, theme::semibold_family()),
+                        fg,
+                        (bm_rect.width() - 10.0).max(32.0),
+                    );
+                    painter.galley(
+                        pos2(bm_rect.left() + 6.0, bm_rect.center().y - g.size().y * 0.5),
+                        g,
+                        fg,
+                    );
+                    paint_mini_action_tile(painter, x_rect, "X", false, x_resp.hovered());
+                    if bm_resp.clicked() {
+                        actions.jump_to_event = Some((bm.tick, None));
+                    }
+                    if x_resp.clicked() {
+                        actions.remove_bookmark = Some(idx);
+                    }
                 }
 
                 ui.add_space(8.0);
@@ -2331,5 +2633,7 @@ fn draw_layers_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
                     );
                 }
             }
-        });
+        },
+    );
+    actions.scroll_viewport_rect = Some(out.inner_rect);
 }

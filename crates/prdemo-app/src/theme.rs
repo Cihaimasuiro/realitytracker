@@ -6,8 +6,11 @@
 use std::sync::Arc;
 
 use eframe::egui::{
-    pos2, vec2, Button, Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily,
-    FontId, Frame, Margin, Rect, Response, RichText, Role, Sense, Shadow, Stroke, StrokeKind,
+    pos2,
+    scroll_area::{ScrollAreaOutput, ScrollBarVisibility},
+    style::ScrollStyle,
+    vec2, Button, Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId,
+    Frame, Margin, Rect, Response, RichText, Role, ScrollArea, Sense, Shadow, Stroke, StrokeKind,
     TextStyle, Theme, Ui, Vec2, Visuals, WidgetInfo,
 };
 use prdemo_core::Team;
@@ -35,6 +38,11 @@ pub const INVERTED_BG: Color32 = Color32::from_rgb(0xF5, 0xF7, 0xFA);
 pub const INVERTED_FG: Color32 = Color32::from_rgb(0x08, 0x0B, 0x0E);
 pub const TEXT: Color32 = Color32::from_rgb(0xF5, 0xF7, 0xFA);
 pub const MUTED: Color32 = Color32::from_rgb(0x8A, 0x96, 0xA3);
+/// Slim BF5/BF6 tactical scrollbar track (`#2A313A`) and idle thumb (`#6B7785`).
+pub const SCROLL_TRACK: Color32 = HAIRLINE;
+pub const SCROLL_THUMB: Color32 = Color32::from_rgb(0x6B, 0x77, 0x85);
+/// Inner right clearance inside scrollable bodies before the dedicated scrollbar gutter.
+pub const SCROLL_RIGHT_PAD: i8 = 6;
 
 /// Wire Team 1 = OPFOR (Crimson Red).
 pub const OPFOR_RED: Color32 = Color32::from_rgb(0xE8, 0x45, 0x45);
@@ -166,7 +174,7 @@ pub fn install(ctx: &Context) {
         style.spacing.item_spacing = vec2(6.0, 4.0);
         style.spacing.button_padding = vec2(7.0, 3.0);
         style.spacing.combo_height = 280.0;
-        style.spacing.scroll.fade.strength = 0.0;
+        style.spacing.scroll = build_scroll_style(false);
         style
             .text_styles
             .insert(TextStyle::Small, FontId::proportional(11.0));
@@ -183,6 +191,107 @@ pub fn install(ctx: &Context) {
             .text_styles
             .insert(TextStyle::Heading, FontId::new(13.0, semibold_family()));
     });
+}
+
+/// Builds the global solid (non-floating) BF5/BF6 `ScrollStyle` so scrollbars always occupy a
+/// dedicated right gutter and never paint on top of row content or action buttons.
+#[must_use]
+pub fn build_scroll_style(is_mobile: bool) -> ScrollStyle {
+    let bar_w = if is_mobile { 4.0 } else { 6.0 };
+    let mut scroll = ScrollStyle::solid();
+    scroll.floating = false;
+    scroll.bar_width = bar_w;
+    scroll.bar_inner_margin = 4.0;
+    scroll.bar_outer_margin = 2.0;
+    scroll.floating_width = bar_w;
+    scroll.floating_allocated_width = 0.0;
+    scroll.handle_min_length = 24.0;
+    scroll.foreground_color = false;
+    scroll.content_margin = Margin::ZERO;
+    scroll.fade.strength = 0.0;
+    scroll
+}
+
+/// Ensures global `ScrollStyle` matches the current desktop/touch breakpoint (`6px` vs `4px` bar)
+/// without allocating on steady frames.
+pub fn configure_scroll_style(ctx: &Context, is_mobile: bool) {
+    let target_w = if is_mobile { 4.0 } else { 6.0 };
+    let current = ctx.global_style().spacing.scroll;
+    if !current.floating
+        && (current.bar_width - target_w).abs() < 0.01
+        && (current.bar_inner_margin - 4.0).abs() < 0.01
+        && (current.bar_outer_margin - 2.0).abs() < 0.01
+    {
+        return;
+    }
+    ctx.all_styles_mut(|style| {
+        style.spacing.scroll = build_scroll_style(is_mobile);
+    });
+}
+
+/// Constructs a standardized vertical `ScrollArea` with non-shrinking horizontal fit and crisp
+/// `6 px` inner right padding separating row borders/buttons from the solid scrollbar gutter.
+pub fn tactical_scroll(id_salt: &str) -> ScrollArea {
+    ScrollArea::vertical()
+        .id_salt(id_salt)
+        .auto_shrink([false, false])
+        .scroll_bar_visibility(ScrollBarVisibility::VisibleWhenNeeded)
+        .content_margin(Margin {
+            left: 0,
+            right: SCROLL_RIGHT_PAD,
+            top: 0,
+            bottom: 0,
+        })
+}
+
+fn apply_scrollbar_visuals(ui: &mut Ui) {
+    let v = ui.visuals_mut();
+    v.extreme_bg_color = SCROLL_TRACK;
+    v.widgets.inactive.bg_fill = SCROLL_THUMB;
+    v.widgets.hovered.bg_fill = INVERTED_BG;
+    v.widgets.active.bg_fill = INVERTED_BG;
+}
+
+fn restore_content_visuals(ui: &mut Ui) {
+    let v = ui.visuals_mut();
+    v.extreme_bg_color = INSET;
+    v.widgets.inactive.bg_fill = IDLE_TILE;
+}
+
+/// Renders a `ScrollArea` using our slim BF5/BF6 scrollbar track (`#2A313A`), idle thumb
+/// (`#6B7785`), and crisp `#F5F7FA` hover handle (`0px` corners), while preserving authentic
+/// `INSET` / `IDLE_TILE` fills for all child widgets inside the scroll body.
+pub fn show_tactical_scroll<R>(
+    ui: &mut Ui,
+    area: ScrollArea,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> ScrollAreaOutput<R> {
+    ui.scope(|ui| {
+        apply_scrollbar_visuals(ui);
+        area.show(ui, |ui| {
+            restore_content_visuals(ui);
+            add_contents(ui)
+        })
+    })
+    .inner
+}
+
+/// Virtualized `show_rows` variant of [`show_tactical_scroll`] for high-volume lists (`FEED`).
+pub fn show_tactical_scroll_rows<R>(
+    ui: &mut Ui,
+    area: ScrollArea,
+    row_height_sans_spacing: f32,
+    total_rows: usize,
+    add_contents: impl FnOnce(&mut Ui, std::ops::Range<usize>) -> R,
+) -> ScrollAreaOutput<R> {
+    ui.scope(|ui| {
+        apply_scrollbar_visuals(ui);
+        area.show_rows(ui, row_height_sans_spacing, total_rows, |ui, range| {
+            restore_content_visuals(ui);
+            add_contents(ui, range)
+        })
+    })
+    .inner
 }
 
 /// 100% opaque `#080B0E` frame with `#3A434E` 1px border (zero bleed-through).

@@ -3,7 +3,7 @@
 
 use eframe::egui::{
     pos2, vec2, Align, Area, CornerRadius, Frame, Id, Image, Layout, Margin, Order, Rect, RichText,
-    ScrollArea, Sense, Stroke, TextEdit, TextureId, Ui, UiBuilder,
+    Sense, Stroke, TextEdit, TextureId, Ui, UiBuilder,
 };
 use prdemo_assets::AssetCatalog;
 use prdemo_core::{format_hms_padded, Replay, WorldState};
@@ -457,9 +457,12 @@ fn draw_active_popup(
                 ui.set_max_height(inner_max_h);
                 let row_h = if input.is_mobile { 40.0 } else { 26.0 };
 
-                ScrollArea::vertical()
-                    .max_height(inner_max_h)
-                    .show(ui, |ui| match *input.active_popup {
+                theme::show_tactical_scroll(
+                    ui,
+                    theme::tactical_scroll("top_popup_scroll")
+                        .auto_shrink([false, true])
+                        .max_height(inner_max_h),
+                    |ui| match *input.active_popup {
                         TopPopup::Examples => {
                             theme::section_header(ui, "BUNDLED EXAMPLES");
                             ui.add_space(4.0);

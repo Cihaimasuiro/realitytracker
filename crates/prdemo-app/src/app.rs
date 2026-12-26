@@ -5,8 +5,8 @@ use std::error::Error;
 
 use eframe::egui::{
     self, pos2, vec2, Align2, CentralPanel, Color32, ColorImage, Context, CornerRadius, FontId,
-    Frame, Id, Image, Key, Margin, Panel, Pos2, Rect, RichText, ScrollArea, Sense, Stroke,
-    TextEdit, TextureHandle, TextureOptions, Ui,
+    Frame, Id, Image, Key, Margin, Panel, Pos2, Rect, RichText, Sense, Stroke, TextEdit,
+    TextureHandle, TextureOptions, Ui,
 };
 use prdemo_assets::{decode_png, AssetCatalog, RgbaTexture};
 use prdemo_core::{InterpolatedWorld, Replay, Team, Vec3i16, WorldState};
@@ -106,7 +106,11 @@ pub struct TrackerApp {
     pub last_first_feed_row_rect: Option<Rect>,
     pub last_inspector_panel_rect: Option<Rect>,
     pub last_squad_action_max_x: Option<f32>,
+    pub last_squad_kit_icons_drawn: usize,
+    pub last_scroll_viewport_rect: Option<Rect>,
+    pub last_scroll_widget_max_x: Option<f32>,
     pub last_scoreboard_modal_rect: Option<Rect>,
+    pub last_scoreboard_scroll_checks: Vec<(Rect, f32)>,
     pub last_lobby_card_rect: Option<Rect>,
     pub last_lobby_cta_rect: Option<Rect>,
 
@@ -240,7 +244,11 @@ impl TrackerApp {
             last_first_feed_row_rect: None,
             last_inspector_panel_rect: None,
             last_squad_action_max_x: None,
+            last_squad_kit_icons_drawn: 0,
+            last_scroll_viewport_rect: None,
+            last_scroll_widget_max_x: None,
             last_scoreboard_modal_rect: None,
+            last_scoreboard_scroll_checks: Vec::new(),
             last_lobby_card_rect: None,
             last_lobby_cta_rect: None,
             #[cfg(target_os = "android")]
@@ -760,6 +768,7 @@ impl TrackerApp {
 
         let screen_rect = ctx.content_rect();
         let is_mobile = is_mobile_layout(screen_rect);
+        theme::configure_scroll_style(&ctx, is_mobile);
         let has_replay = self.replay.is_some();
         let atlas_tex = self.atlas_handle.as_ref().map(|h| h.id());
         let map_tex = self.map_handle.as_ref().map(|h| h.id());
@@ -774,7 +783,11 @@ impl TrackerApp {
         self.last_first_feed_row_rect = None;
         self.last_inspector_panel_rect = None;
         self.last_squad_action_max_x = None;
+        self.last_squad_kit_icons_drawn = 0;
+        self.last_scroll_viewport_rect = None;
+        self.last_scroll_widget_max_x = None;
         self.last_scoreboard_modal_rect = None;
+        self.last_scoreboard_scroll_checks.clear();
         self.last_lobby_card_rect = None;
         self.last_lobby_cta_rect = None;
 
@@ -1125,6 +1138,7 @@ impl TrackerApp {
                     is_mobile,
                 );
                 self.last_scoreboard_modal_rect = modal_rect;
+                self.last_scoreboard_scroll_checks = acts.scoreboard_scroll_checks.clone();
                 if close {
                     self.scoreboard_open = false;
                 }
@@ -1135,6 +1149,9 @@ impl TrackerApp {
         self.last_first_feed_row_rect = insp_actions.first_feed_row_rect;
         self.last_inspector_panel_rect = insp_actions.inspector_panel_rect;
         self.last_squad_action_max_x = insp_actions.squad_action_max_x;
+        self.last_squad_kit_icons_drawn = insp_actions.squad_kit_icons_drawn;
+        self.last_scroll_viewport_rect = insp_actions.scroll_viewport_rect;
+        self.last_scroll_widget_max_x = insp_actions.scroll_widget_max_x;
         self.apply_inspector_actions(insp_actions);
         self.apply_inspector_actions(desktop_card_actions);
         self.apply_inspector_actions(sb_actions);
@@ -1316,10 +1333,10 @@ impl TrackerApp {
         ui.scope_builder(
             eframe::egui::UiBuilder::new().max_rect(safe_rect),
             |ui| {
-                ScrollArea::vertical()
-                    .id_salt("empty_lobby_scroll")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
+                theme::show_tactical_scroll(
+                    ui,
+                    theme::tactical_scroll("empty_lobby_scroll").content_margin(Margin::ZERO),
+                    |ui| {
                         ui.add_space(top_pad);
                         ui.horizontal(|ui| {
                             ui.add_space(side_pad);

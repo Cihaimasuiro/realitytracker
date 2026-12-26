@@ -8,7 +8,9 @@ use prdemo_app::camera::FollowTarget;
 use prdemo_app::canvas::{short_kit, Selection};
 use prdemo_app::cli::LaunchArgs;
 use prdemo_app::hud_top::TopPopup;
-use prdemo_app::inspector::{format_kill_feed_entry, FeedFilter, FeedScope, InspectorTab};
+use prdemo_app::inspector::{
+    format_kill_feed_entry, AssetsSubTab, FeedFilter, FeedScope, InspectorTab,
+};
 use prdemo_app::{theme, SafeInsets, TrackerApp};
 use prdemo_assets::AssetCatalog;
 use prdemo_core::{KillEvent, Replay, Team};
@@ -721,6 +723,10 @@ fn squads_zero_right_edge_clipping_and_scoreboard_fit_desktop() {
             "SQUADS [F] button right edge ({max_btn_x}) clipped against inspector panel right ({}) on {screen:?}",
             panel.right()
         );
+        assert!(
+            app.last_squad_kit_icons_drawn > 0,
+            "SQUADS rows must render a fixed kit icon slot on {screen:?}"
+        );
     }
 
     // Verify fixed-column Match Scoreboard modal fits cleanly inside 1440x900
@@ -737,4 +743,116 @@ fn squads_zero_right_edge_clipping_and_scoreboard_fit_desktop() {
             && sb.bottom() <= DESKTOP.bottom(),
         "scoreboard modal ({sb:?}) must fit cleanly inside 1440x900"
     );
+}
+
+#[test]
+fn global_scrollbars_never_overlap_content_across_all_views() {
+    let ctx = setup_ctx();
+    let mut app = TrackerApp::headless(LaunchArgs::default()).expect("headless app");
+    let replay = load_demo("examples/tracker_2021_06_24_14_37_43_kashan_desert_gpm_cq_128.PRdemo");
+    app.install_replay("kashan_desert".to_owned(), replay, Some(&ctx));
+    app.seek_to_tick(3000);
+    app.feed_scope = FeedScope::All;
+    app.destroyed_scope = FeedScope::All;
+
+    let mut t = 0.0;
+    for (label, screen, is_mobile) in [
+        ("desktop_1440x900", DESKTOP, false),
+        ("mobile_390x844", MOBILE, true),
+    ] {
+        app.set_safe_insets(if is_mobile {
+            MOBILE_INSETS
+        } else {
+            SafeInsets::default()
+        });
+        app.scoreboard_open = false;
+        app.mobile_sheet_open = is_mobile;
+
+        for (tab_name, tab, assets_sub) in [
+            ("SQUADS", InspectorTab::Squads, AssetsSubTab::Active),
+            ("FEED", InspectorTab::Feed, AssetsSubTab::Active),
+            ("ASSETS_ACTIVE", InspectorTab::Assets, AssetsSubTab::Active),
+            (
+                "ASSETS_DESTROYED",
+                InspectorTab::Assets,
+                AssetsSubTab::Destroyed,
+            ),
+            ("LAYERS", InspectorTab::Layers, AssetsSubTab::Active),
+        ] {
+            app.active_tab = tab;
+            app.assets_tab = assets_sub;
+            // Two frames let egui settle scroll-bar gutter animation
+            step_frame(&ctx, &mut app, screen, t, vec![]);
+            t += 0.1;
+            step_frame(&ctx, &mut app, screen, t, vec![]);
+            t += 0.1;
+
+            let scroll_style = ctx.global_style().spacing.scroll;
+            assert!(
+                !scroll_style.floating,
+                "{label}/{tab_name}: ScrollStyle::floating must be false globally"
+            );
+            let expected_bar_w = if is_mobile { 4.0 } else { 6.0 };
+            assert!(
+                (scroll_style.bar_width - expected_bar_w).abs() < 0.01,
+                "{label}/{tab_name}: expected bar_width {expected_bar_w}, got {}",
+                scroll_style.bar_width
+            );
+
+            let panel = app
+                .last_inspector_panel_rect
+                .unwrap_or_else(|| panic!("{label}/{tab_name}: missing inspector panel rect"));
+            let viewport = app
+                .last_scroll_viewport_rect
+                .unwrap_or_else(|| panic!("{label}/{tab_name}: missing scroll viewport rect"));
+            let widget_max_x = app
+                .last_scroll_widget_max_x
+                .unwrap_or_else(|| panic!("{label}/{tab_name}: missing rendered widget max_x"));
+
+            // Solid scrollbar gutter (`bar_inner_margin + bar_width + bar_outer_margin`) MUST sit
+            // strictly to the right of `viewport.right()` inside the panel.
+            let min_gutter = scroll_style.bar_width + scroll_style.bar_inner_margin;
+            assert!(
+                viewport.right() <= panel.right() - min_gutter,
+                "{label}/{tab_name}: scroll viewport ({}) did not reserve solid scrollbar gutter inside panel ({})",
+                viewport.right(),
+                panel.right()
+            );
+            // Every row's rightmost interactive widget MUST stay strictly inside `viewport.right()`
+            // with crisp inner padding and zero overlap against the scrollbar gutter!
+            assert!(
+                widget_max_x <= viewport.right() - 4.0,
+                "{label}/{tab_name}: rightmost widget ({widget_max_x}) encroached on scroll viewport right ({}) / scrollbar gutter",
+                viewport.right()
+            );
+        }
+
+        // Match Scoreboard modal columns (2 columns on Desktop, 1 on Mobile)
+        app.mobile_sheet_open = false;
+        app.scoreboard_open = true;
+        step_frame(&ctx, &mut app, screen, t, vec![]);
+        t += 0.1;
+        step_frame(&ctx, &mut app, screen, t, vec![]);
+        t += 0.1;
+
+        assert!(
+            !app.last_scoreboard_scroll_checks.is_empty(),
+            "{label}/SCOREBOARD: expected scoreboard scroll viewport checks"
+        );
+        if !is_mobile {
+            assert_eq!(
+                app.last_scoreboard_scroll_checks.len(),
+                2,
+                "{label}/SCOREBOARD: expected both OPFOR and BLUFOR scroll checks"
+            );
+        }
+        for (idx, (col_viewport, tk_max_x)) in app.last_scoreboard_scroll_checks.iter().enumerate()
+        {
+            assert!(
+                *tk_max_x <= col_viewport.right() - 4.0,
+                "{label}/SCOREBOARD col {idx}: TK column right edge ({tk_max_x}) encroached on scroll viewport right ({})",
+                col_viewport.right()
+            );
+        }
+    }
 }
