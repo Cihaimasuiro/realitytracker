@@ -3,10 +3,11 @@
   "short_name": "Reality Tracker",
   "description": "Fast Rust/WASM BF5/BF6 tactical replay viewer for Project Reality: BF2 .PRdemo files",
   "start_url": "./",
+  "scope": "./",
   "display": "standalone",
   "orientation": "any",
   "background_color": "#080B0E",
-  "theme_color": "#080B0E",
+  "theme_color": "#0A0D11",
   "icons": [
     {
       "src": "./icon-192.png",

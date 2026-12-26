@@ -1,7 +1,9 @@
 //! Web / iOS WASM PWA bridge (`wasm32-unknown-unknown`):
-//! parses `?demo=<url>&t=&cx=&cy=&czoom=` query parameters, reads CSS safe-area insets,
-//! provides browser `<input type="file">` picker, and starts `eframe::WebRunner`.
+//! parses `?demo=<url>&t=&cx=&cy=&czoom=` query parameters, tracks live CSS safe-area insets
+//! across `resize` / `orientationchange`, provides an iOS-compatible `<input type="file">` picker,
+//! and starts `eframe::WebRunner`.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 
 use eframe::wasm_bindgen::closure::Closure;
@@ -13,32 +15,27 @@ use crate::cli::LaunchArgs;
 use crate::fetch::LoadEvent;
 use crate::safe_insets::SafeInsets;
 
-fn read_safe_insets() -> SafeInsets {
-    let Some(window) = web_sys::window() else {
-        return SafeInsets::default();
-    };
-    let Some(document) = window.document() else {
-        return SafeInsets::default();
-    };
-    let Some(root) = document.document_element() else {
-        return SafeInsets::default();
-    };
-    let Ok(Some(style)) = window.get_computed_style(&root) else {
-        return SafeInsets::default();
-    };
-    let px = |prop: &str| -> f32 {
-        style
-            .get_property_value(prop)
-            .ok()
-            .and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok())
-            .filter(|v| v.is_finite() && *v >= 0.0)
-            .unwrap_or(0.0)
-    };
-    SafeInsets {
-        top: px("--sat"),
-        right: px("--sar"),
-        bottom: px("--sab"),
-        left: px("--sal"),
+static WEB_INSETS_DIRTY: AtomicBool = AtomicBool::new(false);
+
+/// Returns fresh DOM `SafeInsets` whenever `resize` or `orientationchange` fired since the last frame.
+#[must_use]
+pub fn take_updated_safe_insets() -> Option<SafeInsets> {
+    if WEB_INSETS_DIRTY.swap(false, Ordering::AcqRel) {
+        Some(SafeInsets::read_from_dom())
+    } else {
+        None
+    }
+}
+
+fn attach_safe_insets_listeners(window: &web_sys::Window, ctx: eframe::egui::Context) {
+    for event_name in ["resize", "orientationchange"] {
+        let ctx_clone = ctx.clone();
+        let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |_ev: web_sys::Event| {
+            WEB_INSETS_DIRTY.store(true, Ordering::Release);
+            ctx_clone.request_repaint();
+        });
+        let _ = window.add_event_listener_with_callback(event_name, cb.as_ref().unchecked_ref());
+        cb.forget();
     }
 }
 
@@ -98,7 +95,10 @@ const fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-/// Triggers a hidden `<input type="file" accept=".PRdemo,.prdemo">` picker in the browser.
+/// Triggers a hidden `<input type="file">` picker compatible with iOS Safari, Android, and Desktop.
+///
+/// Deliberately omits a strict `accept=".PRdemo"` attribute because iOS Safari grays out
+/// unregistered custom extensions in Apple Files / Downloads / iCloud Drive when `accept` is set.
 pub fn open_file_picker(tx: mpsc::Sender<LoadEvent>, ctx: eframe::egui::Context) {
     let Some(window) = web_sys::window() else {
         return;
@@ -113,14 +113,16 @@ pub fn open_file_picker(tx: mpsc::Sender<LoadEvent>, ctx: eframe::egui::Context)
         return;
     };
     input.set_type("file");
-    input.set_accept(".PRdemo,.prdemo");
+    let _ = input.set_attribute("style", "position:fixed;left:-9999px;opacity:0;");
+    if let Some(body) = document.body() {
+        let _ = body.append_child(&input);
+    }
 
     let input_clone = input.clone();
     let onchange = Closure::once(move |_ev: web_sys::Event| {
-        let Some(files) = input_clone.files() else {
-            return;
-        };
-        let Some(file) = files.get(0) else { return };
+        let file_opt = input_clone.files().and_then(|files| files.get(0));
+        input_clone.remove();
+        let Some(file) = file_opt else { return };
         let name = file.name();
         wasm_bindgen_futures::spawn_local(async move {
             let promise = file.array_buffer();
@@ -173,21 +175,36 @@ pub async fn start(canvas_id: &str) {
     };
 
     let mut args = parse_url_args(&window);
-    args.safe_insets = Some(read_safe_insets());
+    args.safe_insets = Some(SafeInsets::read_from_dom());
+    let win_for_listeners = window.clone();
 
     let runner = eframe::WebRunner::new();
     let started = runner
         .start(
             canvas,
             eframe::WebOptions::default(),
-            Box::new(move |cc| Ok(Box::new(TrackerApp::new(cc, args)?))),
+            Box::new(move |cc| {
+                attach_safe_insets_listeners(&win_for_listeners, cc.egui_ctx.clone());
+                Ok(Box::new(TrackerApp::new(cc, args)?))
+            }),
         )
         .await;
 
     if let Some(el) = document.get_element_by_id("loading") {
         match started {
             Ok(()) => el.remove(),
-            Err(err) => el.set_text_content(Some(&format!("WebGL2 init failed: {err:?}"))),
+            Err(err) => {
+                if let Some(box_el) = document.get_element_by_id("loading-box") {
+                    let _ = box_el.set_attribute("class", "rt-splash rt-error");
+                }
+                if let Some(st) = document.get_element_by_id("loading-status") {
+                    st.set_text_content(Some(&format!(
+                        "WebGL failed to initialize ({err:?}). Enable hardware acceleration or use the native Reality Tracker app."
+                    )));
+                } else {
+                    el.set_text_content(Some(&format!("WebGL init failed: {err:?}")));
+                }
+            }
         }
     }
 }

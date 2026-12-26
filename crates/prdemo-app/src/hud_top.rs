@@ -50,13 +50,15 @@ pub fn draw_top_hud(ui: &mut Ui, input: &mut TopHudInput<'_>) -> TopHudActions {
     let mut actions = TopHudActions::default();
 
     let top_margin = input.safe_insets.top.round().clamp(0.0, 127.0) as i8;
+    let left_margin = (input.safe_insets.left + 8.0).round().clamp(8.0, 127.0) as i8;
+    let right_margin = (input.safe_insets.right + 8.0).round().clamp(8.0, 127.0) as i8;
     let frame = Frame::NONE
         .fill(theme::SURFACE)
         .stroke(Stroke::new(1.0, theme::HAIRLINE))
         .corner_radius(CornerRadius::ZERO)
         .inner_margin(Margin {
-            left: 8,
-            right: 8,
+            left: left_margin,
+            right: right_margin,
             top: top_margin.saturating_add(4),
             bottom: 4,
         });
@@ -174,7 +176,7 @@ fn draw_desktop_bar(ui: &mut Ui, input: &mut TopHudInput<'_>, actions: &mut TopH
 
 fn draw_mobile_bar(ui: &mut Ui, input: &mut TopHudInput<'_>) {
     ui.horizontal(|ui| {
-        ui.set_min_height(34.0);
+        ui.set_min_height(40.0);
         if let (Some(replay), Some(state)) = (input.replay, input.state) {
             // Compact OPFOR | CLOCK | BLUFOR pill
             ui.label(
@@ -219,7 +221,7 @@ fn draw_mobile_bar(ui: &mut Ui, input: &mut TopHudInput<'_>) {
                 .add(theme::tile(
                     *input.active_popup == TopPopup::MobileOpen,
                     "OPEN",
-                    vec2(56.0, 32.0),
+                    vec2(58.0, 40.0),
                 ))
                 .clicked()
             {
@@ -345,17 +347,16 @@ fn draw_active_popup(
     actions: &mut TopHudActions,
 ) {
     let screen = input.screen_rect;
+    let safe_left = input.safe_insets.safe_left_x(screen) + 8.0;
+    let safe_right = input.safe_insets.safe_right_x(screen) - 8.0;
+    let avail_w = (safe_right - safe_left).max(200.0);
     let top_y = bar_rect.bottom() + 2.0;
     let width = if input.is_mobile {
-        (screen.width() - 16.0).clamp(240.0, 380.0)
+        avail_w.clamp(200.0, 380.0)
     } else {
-        360.0
+        360.0_f32.min(avail_w)
     };
-    let left_x = if input.is_mobile {
-        screen.left() + 8.0
-    } else {
-        (screen.right() - width - 8.0).max(screen.left() + 8.0)
-    };
+    let left_x = (safe_right - width).max(safe_left);
     let max_h = input.safe_insets.clamp_popup_height(screen, top_y, 320.0);
 
     // Full-screen translucent click-catcher behind popup so tapping outside closes it

@@ -309,3 +309,155 @@ fn mobile_safe_insets_dock_sheet_popup_and_backdrop_guard_on_korengal() {
         card.bottom()
     );
 }
+
+#[test]
+fn small_portrait_phone_360x640_layout_and_safe_insets() {
+    let screen = Rect::from_min_max(pos2(0.0, 0.0), pos2(360.0, 640.0));
+    let insets = SafeInsets::new(24.0, 0.0, 48.0, 0.0);
+    assert!(prdemo_app::safe_insets::is_mobile_layout(screen));
+
+    let ctx = setup_ctx();
+    let mut app = TrackerApp::headless(LaunchArgs::default()).expect("headless app");
+    app.set_safe_insets(insets);
+    let replay = load_demo("examples/tracker_2021_06_24_14_37_43_kashan_desert_gpm_cq_128.PRdemo");
+    app.install_replay("kashan_desert".to_owned(), replay, Some(&ctx));
+
+    let safe_bottom = screen.bottom() - insets.bottom; // 592.0
+    step_frame(&ctx, &mut app, screen, 0.0, vec![]);
+    step_frame(&ctx, &mut app, screen, 0.1, vec![]);
+
+    let dock = app.last_dock_rect.expect("360x640 dock");
+    let canvas = app.last_canvas_rect.expect("360x640 canvas");
+    assert!(dock.bottom() <= safe_bottom + 0.5);
+    assert!(canvas.width() >= 340.0 && canvas.height() >= 380.0);
+
+    app.mobile_sheet_open = true;
+    app.active_tab = InspectorTab::Layers;
+    step_frame(&ctx, &mut app, screen, 0.2, vec![]);
+    step_frame(&ctx, &mut app, screen, 0.3, vec![]);
+    let sheet = app.last_sheet_rect.expect("360x640 sheet");
+    assert!(sheet.bottom() <= safe_bottom + 0.5);
+    assert!(sheet.right() <= screen.right() + 0.5);
+
+    app.mobile_sheet_open = false;
+    app.active_popup = TopPopup::MobileOpen;
+    step_frame(&ctx, &mut app, screen, 0.4, vec![]);
+    step_frame(&ctx, &mut app, screen, 0.5, vec![]);
+    let popup = app.last_popup_rect.expect("360x640 popup");
+    assert!(popup.bottom() <= safe_bottom + 0.5);
+}
+
+#[test]
+fn iphone_portrait_390x844_with_ios_safe_insets() {
+    let screen = Rect::from_min_max(pos2(0.0, 0.0), pos2(390.0, 844.0));
+    let ios_insets = SafeInsets::new(47.0, 0.0, 34.0, 0.0);
+    assert!(prdemo_app::safe_insets::is_mobile_layout(screen));
+
+    let ctx = setup_ctx();
+    let mut app = TrackerApp::headless(LaunchArgs::default()).expect("headless app");
+    app.set_safe_insets(ios_insets);
+    let replay = load_demo("examples/tracker_2021_06_24_14_37_43_kashan_desert_gpm_cq_128.PRdemo");
+    app.install_replay("kashan_desert".to_owned(), replay, Some(&ctx));
+
+    let safe_bottom = screen.bottom() - ios_insets.bottom; // 810.0
+    step_frame(&ctx, &mut app, screen, 0.0, vec![]);
+    step_frame(&ctx, &mut app, screen, 0.1, vec![]);
+
+    let top = app.last_top_bar_rect.expect("iOS top bar");
+    let dock = app.last_dock_rect.expect("iOS bottom dock");
+    assert!(
+        top.height() >= ios_insets.top + 40.0,
+        "iOS top bar must clear Dynamic Island (47pt) + >=40pt touch height"
+    );
+    assert!(dock.bottom() <= safe_bottom + 0.5);
+
+    app.mobile_sheet_open = true;
+    app.active_tab = InspectorTab::Feed;
+    step_frame(&ctx, &mut app, screen, 0.2, vec![]);
+    step_frame(&ctx, &mut app, screen, 0.3, vec![]);
+    let sheet = app.last_sheet_rect.expect("iOS sheet");
+    assert!(sheet.top() >= ios_insets.top + 40.0);
+    assert!(sheet.bottom() <= safe_bottom + 0.5);
+}
+
+#[test]
+fn rotated_landscape_phone_844x390_uses_compact_touch_layout() {
+    let screen = Rect::from_min_max(pos2(0.0, 0.0), pos2(844.0, 390.0));
+    let landscape_insets = SafeInsets::new(0.0, 47.0, 21.0, 47.0);
+    // Must remain in mobile/compact touch mode even though width >= 720!
+    assert!(
+        prdemo_app::safe_insets::is_mobile_layout(screen),
+        "844x390 rotated landscape phone must stay in compact mobile layout"
+    );
+
+    let ctx = setup_ctx();
+    let mut app = TrackerApp::headless(LaunchArgs::default()).expect("headless app");
+    app.set_safe_insets(landscape_insets);
+    let replay = load_demo("examples/tracker_2021_06_24_14_37_43_kashan_desert_gpm_cq_128.PRdemo");
+    app.install_replay("kashan_desert".to_owned(), replay, Some(&ctx));
+
+    let safe_bottom = screen.bottom() - landscape_insets.bottom; // 369.0
+    step_frame(&ctx, &mut app, screen, 0.0, vec![]);
+    step_frame(&ctx, &mut app, screen, 0.1, vec![]);
+
+    let canvas = app.last_canvas_rect.expect("landscape canvas");
+    let dock = app.last_dock_rect.expect("landscape dock");
+    // Full-width canvas (not crushed by a desktop sidebar!)
+    assert!(
+        canvas.width() >= 800.0 && canvas.height() >= 200.0,
+        "landscape phone map canvas must stay uncrushed: {canvas:?}"
+    );
+    assert!(
+        dock.bottom() <= safe_bottom + 0.5,
+        "landscape dock bottom ({}) exceeded safe_bottom ({safe_bottom})",
+        dock.bottom()
+    );
+
+    // Slide-up sheet clears left/right notch insets AND stays strictly above safe_bottom
+    app.mobile_sheet_open = true;
+    app.active_tab = InspectorTab::Squads;
+    step_frame(&ctx, &mut app, screen, 0.2, vec![]);
+    step_frame(&ctx, &mut app, screen, 0.3, vec![]);
+    let sheet = app.last_sheet_rect.expect("landscape sheet");
+    assert!(sheet.bottom() <= safe_bottom + 0.5);
+    assert!(sheet.left() >= landscape_insets.left - 0.5);
+    assert!(sheet.right() <= screen.right() - landscape_insets.right + 0.5);
+
+    // OPEN popup stays strictly inside safe bounds
+    app.mobile_sheet_open = false;
+    app.active_popup = TopPopup::MobileOpen;
+    step_frame(&ctx, &mut app, screen, 0.4, vec![]);
+    step_frame(&ctx, &mut app, screen, 0.5, vec![]);
+    let popup = app.last_popup_rect.expect("landscape popup");
+    assert!(popup.bottom() <= safe_bottom + 0.5);
+}
+
+#[test]
+fn tablet_portrait_768x1024_uses_docked_layout_with_roomy_canvas() {
+    let screen = Rect::from_min_max(pos2(0.0, 0.0), pos2(768.0, 1024.0));
+    let tablet_insets = SafeInsets::new(24.0, 0.0, 20.0, 0.0);
+    assert!(
+        !prdemo_app::safe_insets::is_mobile_layout(screen),
+        "768x1024 tablet should use docked layout"
+    );
+
+    let ctx = setup_ctx();
+    let mut app = TrackerApp::headless(LaunchArgs::default()).expect("headless app");
+    app.set_safe_insets(tablet_insets);
+    let replay = load_demo("examples/tracker_2021_06_24_14_37_43_kashan_desert_gpm_cq_128.PRdemo");
+    app.install_replay("kashan_desert".to_owned(), replay, Some(&ctx));
+
+    step_frame(&ctx, &mut app, screen, 0.0, vec![]);
+    step_frame(&ctx, &mut app, screen, 0.1, vec![]);
+
+    let canvas = app.last_canvas_rect.expect("tablet canvas");
+    let dock = app.last_dock_rect.expect("tablet timeline bar");
+    assert!(
+        canvas.width() >= 450.0 && canvas.height() >= 850.0,
+        "tablet canvas should stay roomy next to docked inspector: {canvas:?}"
+    );
+    assert!(
+        dock.bottom() <= screen.bottom() - tablet_insets.bottom + 0.5,
+        "tablet timeline bar must clear bottom safe inset"
+    );
+}

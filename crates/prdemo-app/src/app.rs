@@ -619,6 +619,10 @@ impl TrackerApp {
     /// Main UI draw pass (callable both from `eframe::App::ui` and headless `tests/ui.rs`).
     pub fn draw(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        #[cfg(target_arch = "wasm32")]
+        if let Some(insets) = crate::web::take_updated_safe_insets() {
+            self.safe_insets = insets;
+        }
         self.poll_loader(&ctx);
         self.handle_dropped_files(&ctx);
         self.advance_playback(&ctx);
@@ -722,12 +726,13 @@ impl TrackerApp {
             }
         }
 
-        // --- 3. Desktop Docked Right Inspector (`>= 720 pt`) ---
+        // --- 3. Desktop / Tablet Docked Right Inspector (`width >= 720 && height >= 520`) ---
         let mut insp_actions = InspectorActions::default();
         if !is_mobile && self.inspector_open {
+            let default_w = (screen_rect.width() * 0.34).clamp(248.0, 320.0);
             Panel::right("prdemo_right_inspector")
-                .default_size(320.0)
-                .size_range(260.0..=440.0)
+                .default_size(default_w)
+                .size_range(240.0..=420.0)
                 .frame(egui::Frame::NONE)
                 .show(ui, |ui| {
                     let mut st = InspectorState {
@@ -790,21 +795,28 @@ impl TrackerApp {
                     self.draw_empty_welcome(ui, &ctx, is_mobile);
                 }
 
-                // Error / Toast strip
+                // Error / Toast strip (wrapped cleanly inside safe horizontal bounds)
+                let toast_x = self.safe_insets.safe_left_x(screen_rect) + 12.0;
+                let toast_max_w =
+                    (self.safe_insets.safe_right_x(screen_rect) - toast_x - 12.0).max(180.0);
                 if let Some(err) = &self.error_banner {
                     egui::Area::new(Id::unique("error_toast"))
                         .order(egui::Order::Foreground)
                         .fixed_pos(egui::pos2(
-                            screen_rect.left() + 12.0,
-                            self.safe_insets.safe_top_y(screen_rect) + 46.0,
+                            toast_x,
+                            self.safe_insets.safe_top_y(screen_rect) + 52.0,
                         ))
                         .show(&ctx, |ui| {
                             theme::opaque_popup_frame(egui::Margin::same(8)).show(ui, |ui| {
-                                ui.label(
-                                    egui::RichText::new(err)
-                                        .monospace()
-                                        .size(11.5)
-                                        .color(theme::OPFOR_RED),
+                                ui.set_max_width(toast_max_w);
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(err)
+                                            .monospace()
+                                            .size(11.5)
+                                            .color(theme::OPFOR_RED),
+                                    )
+                                    .wrap(),
                                 );
                             });
                         });
@@ -812,16 +824,20 @@ impl TrackerApp {
                     egui::Area::new(Id::unique("info_toast"))
                         .order(egui::Order::Foreground)
                         .fixed_pos(egui::pos2(
-                            screen_rect.left() + 12.0,
-                            self.safe_insets.safe_top_y(screen_rect) + 46.0,
+                            toast_x,
+                            self.safe_insets.safe_top_y(screen_rect) + 52.0,
                         ))
                         .show(&ctx, |ui| {
                             theme::opaque_popup_frame(egui::Margin::same(6)).show(ui, |ui| {
-                                ui.label(
-                                    egui::RichText::new(msg)
-                                        .monospace()
-                                        .size(11.0)
-                                        .color(theme::TEXT),
+                                ui.set_max_width(toast_max_w);
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(msg)
+                                            .monospace()
+                                            .size(11.0)
+                                            .color(theme::TEXT),
+                                    )
+                                    .wrap(),
                                 );
                             });
                         });

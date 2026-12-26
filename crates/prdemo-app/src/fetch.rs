@@ -188,12 +188,15 @@ impl AsyncLoader {
                         error: e.to_string(),
                     },
                 },
-                Err(e) => LoadEvent::ReplayFailed {
-                    source,
-                    error: format!(
-                        "{e} (If loading an external server URL in a browser, the host must send CORS headers; Desktop/Android fetch URLs directly.)"
-                    ),
-                },
+                Err(e) => {
+                    let is_remote = source.starts_with("http://") || source.starts_with("https://");
+                    let error = if is_remote {
+                        "Blocked by server CORS in browser — download the .PRdemo and tap OPEN FILE, or use the Native app.".to_owned()
+                    } else {
+                        format!("Failed to fetch {source}: {e}")
+                    };
+                    LoadEvent::ReplayFailed { source, error }
+                }
             };
             let _ = tx.send(ev);
             if let Some(c) = ctx {

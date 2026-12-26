@@ -94,11 +94,14 @@ pub fn draw_mobile_sheet(
 ) -> InspectorActions {
     let mut actions = InspectorActions::default();
     let max_bottom = dock_top_y.min(safe_insets.safe_bottom_limit(screen_rect));
-    let safe_top = safe_insets.safe_top_y(screen_rect) + 46.0;
-    let sheet_h = ((max_bottom - safe_top) * 0.68).clamp(200.0, (max_bottom - safe_top).max(160.0));
+    let safe_top = safe_insets.safe_top_y(screen_rect) + 52.0;
+    let safe_left = safe_insets.safe_left_x(screen_rect);
+    let safe_right = safe_insets.safe_right_x(screen_rect);
+    let avail_h = (max_bottom - safe_top).max(110.0);
+    let sheet_h = (avail_h * 0.72).clamp(avail_h.min(180.0), avail_h);
     let sheet_rect = Rect::from_min_max(
-        pos2(screen_rect.left(), max_bottom - sheet_h),
-        pos2(screen_rect.right(), max_bottom),
+        pos2(safe_left, (max_bottom - sheet_h).max(safe_top)),
+        pos2(safe_right, max_bottom),
     );
 
     // Click-outside backdrop covers only the map canvas below the top bar so the scoreboard stays bright
@@ -169,11 +172,13 @@ pub fn draw_mobile_entity_card(
     }
 
     let max_bottom = dock_top_y.min(safe_insets.safe_bottom_limit(screen_rect)) - 6.0;
-    let card_w = (screen_rect.width() - 16.0).max(200.0);
-    let card_h = 68.0;
+    let safe_left = safe_insets.safe_left_x(screen_rect) + 8.0;
+    let safe_right = safe_insets.safe_right_x(screen_rect) - 8.0;
+    let card_w = (safe_right - safe_left).max(200.0);
+    let card_h = 76.0;
     let card_min = pos2(
-        screen_rect.left() + 8.0,
-        (max_bottom - card_h).max(safe_insets.safe_top_y(screen_rect) + 48.0),
+        safe_left,
+        (max_bottom - card_h).max(safe_insets.safe_top_y(screen_rect) + 52.0),
     );
 
     let resp = Area::new(Id::unique("mobile_entity_card"))
@@ -193,13 +198,13 @@ pub fn draw_mobile_entity_card(
                                         .color(theme::team_color(p.team)),
                                 );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if ui.add(theme::action("CLOSE", vec2(52.0, 32.0))).clicked() {
+                                    if ui.add(theme::action("CLOSE", vec2(58.0, 40.0))).clicked() {
                                         actions.select_entity = Some(Selection::None);
                                         actions.follow_target = Some(None);
                                     }
                                     let is_following = st.follow == Some(FollowTarget::Player(pid));
                                     if ui
-                                        .add(theme::tile(is_following, "FOLLOW", vec2(62.0, 32.0)))
+                                        .add(theme::tile(is_following, "FOLLOW", vec2(68.0, 40.0)))
                                         .clicked()
                                     {
                                         actions.follow_target = Some(if is_following {
@@ -232,14 +237,14 @@ pub fn draw_mobile_entity_card(
                                         .color(theme::team_color(v.team)),
                                 );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if ui.add(theme::action("CLOSE", vec2(52.0, 32.0))).clicked() {
+                                    if ui.add(theme::action("CLOSE", vec2(58.0, 40.0))).clicked() {
                                         actions.select_entity = Some(Selection::None);
                                         actions.follow_target = Some(None);
                                     }
                                     let is_following =
                                         st.follow == Some(FollowTarget::Vehicle(vid));
                                     if ui
-                                        .add(theme::tile(is_following, "FOLLOW", vec2(62.0, 32.0)))
+                                        .add(theme::tile(is_following, "FOLLOW", vec2(68.0, 40.0)))
                                         .clicked()
                                     {
                                         actions.follow_target = Some(if is_following {
@@ -306,7 +311,7 @@ fn draw_squads_tab(ui: &mut Ui, st: &InspectorState<'_>, actions: &mut Inspector
         return;
     };
 
-    let row_h = if st.is_mobile { 36.0 } else { 21.0 };
+    let row_h = if st.is_mobile { 40.0 } else { 21.0 };
     ScrollArea::vertical()
         .id_salt("squads_scroll")
         .show(ui, |ui| {
@@ -482,7 +487,7 @@ fn draw_feed_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspect
     );
     ui.add_space(4.0);
 
-    let chip_h = if st.is_mobile { 36.0 } else { 22.0 };
+    let chip_h = if st.is_mobile { 40.0 } else { 22.0 };
     ui.horizontal_wrapped(|ui| {
         for (f, lbl) in [
             (FeedFilter::All, "ALL"),
@@ -649,7 +654,7 @@ fn draw_assets_tab(ui: &mut Ui, st: &InspectorState<'_>, actions: &mut Inspector
         return;
     };
 
-    let row_h = if st.is_mobile { 38.0 } else { 22.0 };
+    let row_h = if st.is_mobile { 40.0 } else { 22.0 };
     ScrollArea::vertical()
         .id_salt("assets_scroll")
         .show(ui, |ui| {

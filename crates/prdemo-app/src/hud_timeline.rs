@@ -41,16 +41,18 @@ pub fn draw_timeline(ui: &mut Ui, input: &TimelineInput<'_>) -> TimelineActions 
     let bottom_pad = if input.is_mobile {
         (input.safe_insets.bottom + 8.0).round().clamp(8.0, 127.0) as i8
     } else {
-        6
+        (input.safe_insets.bottom + 6.0).round().clamp(6.0, 127.0) as i8
     };
+    let left_pad = (input.safe_insets.left + 8.0).round().clamp(8.0, 127.0) as i8;
+    let right_pad = (input.safe_insets.right + 8.0).round().clamp(8.0, 127.0) as i8;
 
     let frame = Frame::NONE
         .fill(theme::SURFACE)
         .stroke(Stroke::new(1.0, theme::HAIRLINE))
         .corner_radius(CornerRadius::ZERO)
         .inner_margin(Margin {
-            left: 8,
-            right: 8,
+            left: left_pad,
+            right: right_pad,
             top: 6,
             bottom: bottom_pad,
         });
@@ -68,7 +70,7 @@ pub fn draw_timeline(ui: &mut Ui, input: &TimelineInput<'_>) -> TimelineActions 
     let visual_bottom = if input.is_mobile {
         full.bottom() - input.safe_insets.bottom - 8.0
     } else {
-        full.bottom()
+        full.bottom() - input.safe_insets.bottom
     };
     actions.dock_rect = Some(Rect::from_min_max(
         full.min,
