@@ -8,6 +8,8 @@
 //!   - `data/atlas_hd.png` + `data/assets_manifest.json`
 //!   - `packed_maps/<map>.webp` + `packed_maps/manifest.json` (gitignored)
 
+#![forbid(unsafe_code)]
+
 mod decode;
 
 use std::collections::{BTreeMap, HashMap};

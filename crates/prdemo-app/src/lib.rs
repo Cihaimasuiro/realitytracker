@@ -1,5 +1,7 @@
 //! Reality Tracker BF5/BF6 tactical replay viewer (`egui` / `eframe`).
 
+#![forbid(unsafe_code)]
+
 pub mod app;
 pub mod camera;
 pub mod canvas;

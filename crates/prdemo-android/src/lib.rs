@@ -5,6 +5,8 @@
 //! Only compiles active code on `target_os = "android"`; non-Android workspace
 //! checks stay instant and zero-overhead.
 
+#![deny(clippy::undocumented_unsafe_blocks)]
+
 #[cfg(target_os = "android")]
 mod android_impl {
     use std::ffi::{c_char, c_void, CStr, CString};
@@ -71,6 +73,12 @@ mod android_impl {
         }
     }
 
+    /// Receives `.PRdemo` bytes selected via Android SAF or an `ACTION_VIEW` intent.
+    ///
+    /// # Safety
+    /// Called exclusively by the ART/JVM JNI bridge for `MainActivity.nativeOnDemoBytes`:
+    /// `env` must be a valid `JNIEnv*` for the calling thread, `name_jstr` must be null or
+    /// a valid JNI `jstring` reference, and `data_arr` must be null or a valid `jbyteArray`.
     #[unsafe(no_mangle)]
     pub unsafe extern "system" fn Java_org_realitytracker_app_MainActivity_nativeOnDemoBytes(
         env: *mut JNIEnv,
@@ -81,28 +89,36 @@ mod android_impl {
         if env.is_null() || data_arr.is_null() {
             return;
         }
+        // SAFETY: `env` was checked non-null and points to a valid JNIEnv* table supplied by ART.
         let fns = unsafe { &(**env).v1_6 };
 
         let display_name = if name_jstr.is_null() {
             "replay.PRdemo".to_owned()
         } else {
+            // SAFETY: `env` and `name_jstr` are valid non-null JNI references for this call frame.
             let chars = unsafe { (fns.GetStringUTFChars)(env, name_jstr, ptr::null_mut()) };
             if chars.is_null() {
                 "replay.PRdemo".to_owned()
             } else {
+                // SAFETY: `GetStringUTFChars` returns a NUL-terminated UTF-8 buffer valid until
+                // `ReleaseStringUTFChars` is called immediately below.
                 let s = unsafe { CStr::from_ptr(chars) }
                     .to_string_lossy()
                     .into_owned();
+                // SAFETY: `chars` was returned by `GetStringUTFChars` for `(env, name_jstr)`.
                 unsafe { (fns.ReleaseStringUTFChars)(env, name_jstr, chars) };
                 s
             }
         };
 
+        // SAFETY: `data_arr` was checked non-null and is a valid JNI `jbyteArray` reference.
         let len = unsafe { (fns.GetArrayLength)(env, data_arr) };
         if len <= 0 || len > 64 * 1024 * 1024 {
             return;
         }
         let mut buf = vec![0u8; len as usize];
+        // SAFETY: `buf` has exact length `len` (`0 < len <= 64 MiB`), so writing `len` `jbyte`s
+        // starting at offset 0 stays strictly within `buf`'s allocation.
         unsafe {
             (fns.GetByteArrayRegion)(
                 env,
@@ -142,6 +158,10 @@ mod android_impl {
         method_name: &CStr,
         sig: &CStr,
     ) {
+        // SAFETY: `vm_ptr` and `activity` were checked non-null in the caller and come directly
+        // from `AndroidApp::vm_as_ptr` / `activity_as_ptr` for the live NativeActivity process.
+        // We attach the current thread if detached, clean up the local class ref, clear any
+        // pending Java exception, and detach if we attached.
         unsafe {
             let vm_fns = &(**vm_ptr).v1_4;
             let mut raw_env: *mut c_void = ptr::null_mut();

@@ -3,6 +3,12 @@
 //! Zero UI, zero filesystem I/O, zero panics on untrusted or truncated inputs.
 //! Compiles identically to native desktop, `wasm32-unknown-unknown`, and `aarch64-linux-android`.
 
+#![forbid(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
+
 pub mod catalog;
 pub mod diagnostics;
 pub mod events;

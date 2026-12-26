@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+publish = false
 description = "Reality Tracker — BF5/BF6 tactical replay viewer for Project Reality: BF2 (.PRdemo)"
 
 [lib]
@@ -66,3 +67,6 @@ web-sys = { version = "0.3", features = [
     "Node",
     "Window",
 ] }
+
+[lints]
+workspace = true

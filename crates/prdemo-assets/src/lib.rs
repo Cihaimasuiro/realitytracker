@@ -1,5 +1,7 @@
 //! HD sprite atlas, PR:BF2 v1.9.0.1 asset catalog, and lazy on-demand map image loader.
 
+#![forbid(unsafe_code)]
+
 pub mod catalog;
 pub mod maps;
 

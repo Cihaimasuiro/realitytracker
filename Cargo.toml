@@ -14,6 +14,12 @@ edition = "2021"
 license = "GPL-3.0-only"
 repository = "https://github.com/Cihaimasuiro/realitytracker"
 
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+
 [profile.release]
 opt-level = "z"
 lto = true

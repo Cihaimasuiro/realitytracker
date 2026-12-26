@@ -1,5 +1,6 @@
 //! Entry point for Desktop (Windows/Linux/macOS) and Web/WASM PWA.
 
+#![forbid(unsafe_code)]
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[cfg(not(target_arch = "wasm32"))]
