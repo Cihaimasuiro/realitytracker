@@ -1,1 +1,4 @@
 .vs
+/target/
+test-replays/
+packed_maps/
