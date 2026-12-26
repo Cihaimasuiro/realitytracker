@@ -207,9 +207,17 @@ mod tests {
     fn embedded_manifest_and_hd_atlas_load_cleanly() {
         let catalog = AssetCatalog::load_embedded().expect("manifest parses");
         assert_eq!(catalog.atlas_width, 1024);
-        assert_eq!(catalog.atlas_height, 2048);
+        assert!(
+            catalog.atlas_height <= 1280 && catalog.atlas_height.is_multiple_of(64),
+            "atlas height ({}) should be tightened to <= 1280px (multiple of 64) for low mobile VRAM",
+            catalog.atlas_height
+        );
         assert!(catalog.atlas.len() >= 600);
-        assert!(catalog.vehicles.len() >= 800);
+        assert!(catalog.vehicles.len() >= 2000);
+        assert!(
+            !catalog.atlas.contains_key("sil_fitter"),
+            "unused baked-text sil_fitter sprite must be pruned"
+        );
 
         let tex = AssetCatalog::decode_embedded_atlas().expect("atlas decodes");
         assert_eq!(tex.width, catalog.atlas_width);

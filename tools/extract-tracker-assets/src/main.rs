@@ -534,6 +534,25 @@ fn stem_lower(path_str: &str) -> String {
     stem.to_ascii_lowercase()
 }
 
+/// Converts colored/camo vehicle HUD silhouettes to clean lifted luminance grayscale while
+/// preserving alpha so red/blue faction tinting renders crisply without muddy green casts.
+fn desaturate_preserve_alpha(img: &mut RgbaImage) {
+    let (pixels, _) = img.data.as_chunks_mut::<4>();
+    for px in pixels {
+        if px[3] == 0 {
+            continue;
+        }
+        let lum = (0.299 * f32::from(px[0]) + 0.587 * f32::from(px[1]) + 0.114 * f32::from(px[2]))
+            .round()
+            .clamp(0.0, 255.0) as u8;
+        // Gently lift dark camo silhouettes so team-color multiplication stays bright on dark HUDs.
+        let lifted = (f32::from(lum) * 0.72 + 72.0).round().clamp(0.0, 255.0) as u8;
+        px[0] = lifted;
+        px[1] = lifted;
+        px[2] = lifted;
+    }
+}
+
 /// Shelf-packs RGBA sprites into a compact 2D power-of-two width (<= 1024 px) texture atlas
 /// with 1px transparent padding between sprites to eliminate bilinear bleed.
 fn pack_atlas(mut sprites: Vec<(String, RgbaImage)>) -> (RgbaImage, BTreeMap<String, AtlasRect>) {
@@ -567,7 +586,9 @@ fn pack_atlas(mut sprites: Vec<(String, RgbaImage)>) -> (RgbaImage, BTreeMap<Str
     }
 
     let used_h = cur_y + shelf_h + PAD;
-    let atlas_h = used_h.next_power_of_two().max(64);
+    // Tighten atlas height to a clean multiple of 64px (instead of next_power_of_two)
+    // to eliminate ~40% wasted black GPU VRAM padding on mobile/iOS Safari.
+    let atlas_h = used_h.div_ceil(64).max(1) * 64;
     let mut canvas = RgbaImage::empty(MAX_W, atlas_h);
     let mut rects = BTreeMap::new();
 
@@ -666,12 +687,14 @@ fn build_atlas_and_manifest(
             continue;
         }
 
-        // b) 80x35 vehicle HUD silhouettes (keyed as `sil_<stem>`)
+        // b) 80x35 vehicle HUD silhouettes (keyed as `sil_<stem>`), desaturated to crisp
+        //    neutral luminance so faction tinting in the Selected-Vehicle Card stays clean.
         if low.contains("hud/texture/ingame/vehicles/icons/hud/vehicleicons/") {
             let stem = stem_lower(&low);
             if let Ok(bytes) = read_zip_entry(&mut menu_zip, entry) {
-                if let Ok(img) = decode_any(&low, &bytes) {
+                if let Ok(mut img) = decode_any(&low, &bytes) {
                     if img.width >= 60 && img.width <= 96 && img.height <= 48 {
+                        desaturate_preserve_alpha(&mut img);
                         sprites.insert(format!("sil_{stem}"), img);
                         silhouettes_added += 1;
                     }
@@ -872,7 +895,23 @@ fn build_atlas_and_manifest(
         });
     }
 
-    // 6. Pack 2D atlas and write files
+    // 6. Prune unreferenced `sil_*` silhouettes (including legacy baked-text `sil_fitter`)
+    //    so every packed silhouette is actively referenced and GPU VRAM stays compact.
+    let referenced_sils: std::collections::HashSet<&str> = vehicles
+        .values()
+        .filter(|v| !v.hud_silhouette.is_empty())
+        .map(|v| v.hud_silhouette.as_str())
+        .collect();
+    let pruned_sils: Vec<String> = sprites
+        .keys()
+        .filter(|k| k.starts_with("sil_") && !referenced_sils.contains(k.as_str()))
+        .cloned()
+        .collect();
+    for key in &pruned_sils {
+        sprites.remove(key);
+    }
+
+    // 7. Pack 2D atlas and write files
     let sprite_count = sprites.len();
     let (atlas_img, atlas_rects) = pack_atlas(sprites.into_iter().collect());
     let atlas_png_bytes = encode_png(&atlas_img)?;
@@ -896,7 +935,7 @@ fn build_atlas_and_manifest(
         .map_err(|e| format!("write {}: {e}", manifest_path.display()))?;
 
     println!(
-        "Atlas generated: {} ({}x{}, {:.1} KB, {} sprites: {} HD minimap/CP, {} faction flags, {} 80x35 silhouettes, {} markers)",
+        "Atlas generated: {} ({}x{}, {:.1} KB, {} sprites: {} HD minimap/CP, {} faction flags, {} 80x35 silhouettes [{} unused pruned], {} markers)",
         atlas_path.display(),
         atlas_img.width,
         atlas_img.height,
@@ -905,6 +944,7 @@ fn build_atlas_and_manifest(
         hd_replaced,
         flags_added,
         silhouettes_added,
+        pruned_sils.len(),
         markers_added,
     );
     println!(
