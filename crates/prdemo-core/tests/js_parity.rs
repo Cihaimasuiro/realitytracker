@@ -853,11 +853,8 @@ fn v19_catalog_deployables_legacy_aliases_and_helpers() {
 
     // Kit icon resolution & unknown fallback
     assert_eq!(resolve_kit_icon("us_medic_alt"), ("kit_medic", true));
-    assert_eq!(resolve_kit_icon("global_unarmed"), ("kit_unarmed", true));
-    assert_eq!(
-        resolve_kit_icon("future_lasergunner"),
-        ("kit_rifleman", false)
-    );
+    assert_eq!(resolve_kit_icon("global_unarmed"), ("kit_civilian", true));
+    assert_eq!(resolve_kit_icon("future_lasergunner"), ("kit_rifle", false));
 
     // Coordinates & interpolation & clock helpers
     assert_eq!(world_to_uv(0.0, 0.0, 4.0), (0.5, 0.5));

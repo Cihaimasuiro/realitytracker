@@ -1,0 +1,62 @@
+[package]
+name = "prdemo-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Reality Tracker — BF5/BF6 tactical replay viewer for Project Reality: BF2 (.PRdemo)"
+
+[lib]
+name = "prdemo_app"
+
+[[bin]]
+name = "realitytracker"
+path = "src/main.rs"
+
+[features]
+shots = ["dep:miniz_oxide"]
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = [
+    "glow",
+    "persistence",
+] }
+miniz_oxide = { version = "0.8", optional = true }
+prdemo-assets = { path = "../prdemo-assets" }
+prdemo-core = { path = "../prdemo-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["clipboard"] }
+ureq = { version = "2", default-features = false, features = ["tls"] }
+
+[target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))'.dependencies]
+rfd = "0.15"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["wayland", "x11"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["android-native-activity"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = [
+    "Blob",
+    "Clipboard",
+    "CssStyleDeclaration",
+    "Document",
+    "Element",
+    "Event",
+    "File",
+    "FileList",
+    "History",
+    "HtmlCanvasElement",
+    "HtmlInputElement",
+    "Location",
+    "MouseEvent",
+    "Navigator",
+    "Window",
+] }

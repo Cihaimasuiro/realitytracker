@@ -260,6 +260,17 @@ impl Replay {
         state
     }
 
+    /// Advances an externally held `WorldState` by one tick (`current_tick -> current_tick + 1`).
+    ///
+    /// Returns `false` if `current_tick` is already at or past `self.tick_count()`.
+    pub fn advance_one_tick(&self, current_tick: usize, state: &mut WorldState) -> bool {
+        if current_tick >= self.tick_count() {
+            return false;
+        }
+        self.apply_tick_frames(current_tick, state);
+        true
+    }
+
     /// Approximate total heap footprint of this indexed [`Replay`] in bytes.
     #[must_use]
     pub fn estimated_memory_bytes(&self) -> usize {

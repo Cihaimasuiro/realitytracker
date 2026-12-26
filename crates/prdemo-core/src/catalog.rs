@@ -263,49 +263,49 @@ pub const VEHICLE_FALLBACKS: &[VehicleFallbackMeta] = &[
     VehicleFallbackMeta {
         template: "static_uav_1_1km",
         hud_name: "UAV (1km)",
-        minimap_icon: "mini_uav",
+        minimap_icon: "icon_uav",
         menu_icon: "menuicon_uav",
         category: VehicleCategory::Uav,
     },
     VehicleFallbackMeta {
         template: "static_uav_1_2km",
         hud_name: "UAV (2km)",
-        minimap_icon: "mini_uav",
+        minimap_icon: "icon_uav",
         menu_icon: "menuicon_uav",
         category: VehicleCategory::Uav,
     },
     VehicleFallbackMeta {
         template: "static_uav_1_4km",
         hud_name: "UAV (4km)",
-        minimap_icon: "mini_uav",
+        minimap_icon: "icon_uav",
         menu_icon: "menuicon_uav",
         category: VehicleCategory::Uav,
     },
     VehicleFallbackMeta {
         template: "static_uav_2_1km",
         hud_name: "UAV (1km)",
-        minimap_icon: "mini_uav",
+        minimap_icon: "icon_uav",
         menu_icon: "menuicon_uav",
         category: VehicleCategory::Uav,
     },
     VehicleFallbackMeta {
         template: "static_uav_2_2km",
         hud_name: "UAV (2km)",
-        minimap_icon: "mini_uav",
+        minimap_icon: "icon_uav",
         menu_icon: "menuicon_uav",
         category: VehicleCategory::Uav,
     },
     VehicleFallbackMeta {
         template: "static_uav_2_4km",
         hud_name: "UAV (4km)",
-        minimap_icon: "mini_uav",
+        minimap_icon: "icon_uav",
         menu_icon: "menuicon_uav",
         category: VehicleCategory::Uav,
     },
     VehicleFallbackMeta {
         template: "uav_pred",
         hud_name: "MQ-1 Predator UAV",
-        minimap_icon: "mini_uav",
+        minimap_icon: "icon_uav",
         menu_icon: "menuicon_uav",
         category: VehicleCategory::Uav,
     },
@@ -328,47 +328,47 @@ pub fn lookup_vehicle_fallback(template: &str) -> Option<&'static VehicleFallbac
 /// All 28 PR:BF2 v1.9.0.1 kit role subnames (`kit.split('_')[1]`) -> atlas icon keys.
 pub const KIT_ROLE_ICONS: &[(&str, &str)] = &[
     ("aa", "kit_aa"),
-    ("aiat", "kit_hat"),
-    ("arg1", "kit_insurgent_assault"),
+    ("aiat", "kit_ataa"),
+    ("arg1", "kit_marksman"),
     ("assault", "kit_grenadier"),
-    ("at", "kit_hat"),
-    ("camera", "kit_officer"),
+    ("at", "kit_ataa"),
+    ("camera", "kit_commander"),
     ("civilian", "kit_civilian"),
     ("engineer", "kit_engineer"),
-    ("insurgent1", "kit_insurgent_assault"),
+    ("insurgent1", "kit_battle_rifle_assault"),
     ("insurgent2", "kit_insurgent_assault"),
-    ("insurgent3", "kit_insurgent_assault"),
-    ("insurgent4", "kit_insurgent_assault"),
+    ("insurgent3", "kit_carbine_assault"),
+    ("insurgent4", "kit_rifle"),
     ("marksman", "kit_marksman"),
     ("medic", "kit_medic"),
     ("mg", "kit_mg"),
-    ("ninja", "kit_specops"),
+    ("ninja", "kit_civilian"),
     ("officer", "kit_officer"),
     ("pilot", "kit_pilot"),
-    ("rifleman", "kit_rifleman"),
-    ("riflemanap", "kit_riflemanap"),
-    ("riflemanat", "kit_riflemanat"),
-    ("sapper", "kit_sapper"),
+    ("rifleman", "kit_insurgent_assault"),
+    ("riflemanap", "kit_claymore"),
+    ("riflemanat", "kit_at"),
+    ("sapper", "kit_specops"),
     ("sniper", "kit_sniper"),
-    ("specialist", "kit_specops"),
+    ("specialist", "kit_mountaineer"),
     ("spotter", "kit_spotter"),
-    ("support", "kit_ar"),
+    ("support", "kit_heavy_assault"),
     ("tanker", "kit_crewman"),
-    ("unarmed", "kit_unarmed"),
+    ("unarmed", "kit_civilian"),
 ];
 
 /// Resolves a kit template name (e.g. `"us_rifleman_alt"`) to its atlas icon key and whether
-/// the role subname was recognized. Unknown kits safely fall back to `"kit_rifleman"`.
+/// the role subname was recognized. Unknown kits safely fall back to `"kit_rifle"`.
 #[must_use]
 pub fn resolve_kit_icon(kit_template: &str) -> (&'static str, bool) {
     let Some(sub) = kit_template.split('_').nth(1) else {
-        return ("kit_rifleman", false);
+        return ("kit_rifle", false);
     };
     let lower = sub.to_ascii_lowercase();
     if let Ok(idx) = KIT_ROLE_ICONS.binary_search_by_key(&lower.as_str(), |&(k, _)| k) {
         (KIT_ROLE_ICONS[idx].1, true)
     } else {
-        ("kit_rifleman", false)
+        ("kit_rifle", false)
     }
 }
 

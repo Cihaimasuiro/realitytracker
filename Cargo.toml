@@ -2,6 +2,9 @@
 resolver = "2"
 members = [
     "crates/prdemo-core",
+    "crates/prdemo-assets",
+    "crates/prdemo-app",
+    "tools/extract-tracker-assets",
 ]
 
 [workspace.package]
@@ -17,5 +20,15 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
+[profile.wasm-release]
+inherits = "release"
+strip = false
+
 [profile.release.package.miniz_oxide]
+opt-level = 3
+[profile.release.package.image-webp]
+opt-level = 3
+[profile.release.package.libwebp-sys]
+opt-level = 3
+[profile.release.package.png]
 opt-level = 3

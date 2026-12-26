@@ -1,0 +1,15 @@
+[package]
+name = "extract-tracker-assets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Read-only PR:BF2 asset extractor producing HD sprite atlas, manifest, and WebP minimap pack"
+
+[dependencies]
+png = "0.17"
+prdemo-core = { path = "../../crates/prdemo-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+webp = { version = "0.3", default-features = false }
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
