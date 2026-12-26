@@ -11,7 +11,7 @@ use eframe::egui::{
     Stroke, StrokeKind, TextEdit, TextFormat, TextureId, Ui,
 };
 use prdemo_assets::AssetCatalog;
-use prdemo_core::{world_to_pr_grid, KillEvent, Replay, Team, WorldState};
+use prdemo_core::{format_armed_duration, world_to_pr_grid, KillEvent, Replay, Team, WorldState};
 
 use crate::camera::FollowTarget;
 use crate::canvas::{short_kit, KillLineMode, LayerSettings, Selection, TrailMode};
@@ -689,84 +689,219 @@ fn draw_entity_card_contents(
             let Some(tr) = replay.events.projectile_tracks.get(track_id) else {
                 return;
             };
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new(tr.proj_type.display_label())
-                            .family(theme::semibold_family())
-                            .size(13.0)
-                            .color(theme::team_color(tr.team)),
-                    );
-                    ui.label(
-                        RichText::new(&tr.template)
-                            .monospace()
-                            .size(10.0)
-                            .color(theme::MUTED),
-                    );
-                });
-                ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
-                    if ui.add(theme::action("X", vec2(26.0, btn_h))).clicked() {
-                        actions.select_entity = Some(Selection::None);
-                    }
-                });
-            });
-
-            let owner_txt = if tr.owner_name.is_empty() {
-                "Fired by: Unknown".to_owned()
-            } else if tr.owner_from_wire {
-                format!("Fired by: {} (wire)", tr.owner_name)
-            } else {
-                format!("Likely fired by: {} (inferred)", tr.owner_name)
-            };
-            ui.label(
-                RichText::new(owner_txt)
-                    .monospace()
-                    .size(11.0)
-                    .color(theme::SELECTED_ACCENT),
-            );
+            let display_name = st
+                .catalog
+                .projectile_display_name(&tr.template, tr.proj_type.display_label());
             let origin_grid = world_to_pr_grid(
                 f32::from(tr.spawn_pos.x),
                 f32::from(tr.spawn_pos.z),
                 map_size_km,
             )
             .unwrap_or_else(|| "---".to_owned());
-            let dist = tr.distance_flown_m(st.current_tick).round() as u32;
-            ui.label(
-                RichText::new(format!(
-                    "Launch: {origin_grid} @ {} · Flight: {dist}m",
-                    replay.elapsed_clock_at_tick(tr.spawn_tick)
-                ))
-                .monospace()
-                .size(10.5)
-                .color(theme::TEXT),
-            );
 
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if ui
-                    .add(theme::tile(true, "JUMP TO LAUNCH", vec2(110.0, btn_h)))
-                    .clicked()
-                {
-                    actions.jump_to_event = Some((
-                        tr.spawn_tick,
-                        Some((f32::from(tr.spawn_pos.x), f32::from(tr.spawn_pos.z))),
-                    ));
-                }
-                if tr.owner_from_wire
-                    && world.players.contains_key(&tr.owner_player_id)
-                    && ui
-                        .add(theme::action("INSPECT SHOOTER", vec2(115.0, btn_h)))
+            if tr.is_placed_ordnance() {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "{display_name}  [{}]",
+                                tr.ordnance_class.category_tag()
+                            ))
+                            .family(theme::semibold_family())
+                            .size(13.0)
+                            .color(theme::team_color(tr.team)),
+                        );
+                        ui.label(
+                            RichText::new(&tr.template)
+                                .monospace()
+                                .size(10.0)
+                                .color(theme::MUTED),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
+                        if ui.add(theme::action("X", vec2(26.0, btn_h))).clicked() {
+                            actions.select_entity = Some(Selection::None);
+                        }
+                    });
+                });
+
+                let planter_txt = if tr.owner_name.is_empty() {
+                    "Placed by: Unknown".to_owned()
+                } else if tr.owner_from_wire {
+                    format!("Placed by: {} (wire)", tr.owner_name)
+                } else {
+                    format!("Likely placed by: {} (inferred)", tr.owner_name)
+                };
+                ui.label(
+                    RichText::new(planter_txt)
+                        .monospace()
+                        .size(11.0)
+                        .color(theme::SELECTED_ACCENT),
+                );
+                let armed_str = format_armed_duration(
+                    tr.armed_duration_secs(st.current_tick, replay.details.demo_time_per_tick),
+                );
+                let moved_str = if tr.moved_beyond_m(st.current_tick, 5.0) {
+                    let dist = tr.distance_flown_m(st.current_tick).round() as u32;
+                    format!(" · Moved: {dist}m")
+                } else {
+                    String::new()
+                };
+                ui.label(
+                    RichText::new(format!(
+                        "Placed: {origin_grid} @ {} · Armed: {armed_str}{moved_str}",
+                        replay.elapsed_clock_at_tick(tr.placed_tick())
+                    ))
+                    .monospace()
+                    .size(10.5)
+                    .color(theme::TEXT),
+                );
+
+                let (status_txt, status_col) = if let Some(det_t) = tr.detonated_tick {
+                    (
+                        format!("Detonated @ {}", replay.elapsed_clock_at_tick(det_t)),
+                        theme::WARN_AMBER,
+                    )
+                } else if let Some(rem_t) = tr.removed_tick {
+                    (
+                        format!(
+                            "Cleared / Removed @ {}",
+                            replay.elapsed_clock_at_tick(rem_t)
+                        ),
+                        theme::MUTED,
+                    )
+                } else {
+                    (
+                        "Active through end of match".to_owned(),
+                        theme::SQUAD_HIGHLIGHT,
+                    )
+                };
+                ui.label(
+                    RichText::new(status_txt)
+                        .monospace()
+                        .size(10.5)
+                        .color(status_col),
+                );
+
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add(theme::tile(true, "JUMP TO PLACED", vec2(106.0, btn_h)))
                         .clicked()
-                {
-                    actions.select_entity = Some(Selection::Player(tr.owner_player_id));
-                    if let Some(p) = world.players.get(&tr.owner_player_id) {
-                        if p.has_pos {
-                            actions.focus_world =
-                                Some((f32::from(p.pos.x), f32::from(p.pos.z), true));
+                    {
+                        actions.jump_to_event = Some((
+                            tr.placed_tick(),
+                            Some((f32::from(tr.spawn_pos.x), f32::from(tr.spawn_pos.z))),
+                        ));
+                    }
+                    if let Some(end_ev_tick) = tr.detonated_tick.or(tr.removed_tick) {
+                        let btn_lbl = if tr.detonated_tick.is_some() {
+                            "JUMP TO DETONATION"
+                        } else {
+                            "JUMP TO REMOVAL"
+                        };
+                        if ui
+                            .add(theme::action(btn_lbl, vec2(126.0, btn_h)))
+                            .on_hover_text("Jump 3 seconds before detonation / removal")
+                            .clicked()
+                        {
+                            let pre = end_ev_tick
+                                .saturating_sub(replay.seconds_to_ticks(3.0))
+                                .max(1);
+                            let last_p = tr.last_pos();
+                            actions.jump_to_event =
+                                Some((pre, Some((f32::from(last_p.x), f32::from(last_p.z)))));
                         }
                     }
-                }
-            });
+                    if tr.owner_from_wire
+                        && world.players.contains_key(&tr.owner_player_id)
+                        && ui
+                            .add(theme::action("INSPECT PLANTER", vec2(114.0, btn_h)))
+                            .clicked()
+                    {
+                        actions.select_entity = Some(Selection::Player(tr.owner_player_id));
+                        if let Some(p) = world.players.get(&tr.owner_player_id) {
+                            if p.has_pos {
+                                actions.focus_world =
+                                    Some((f32::from(p.pos.x), f32::from(p.pos.z), true));
+                            }
+                        }
+                    }
+                });
+            } else {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(display_name)
+                                .family(theme::semibold_family())
+                                .size(13.0)
+                                .color(theme::team_color(tr.team)),
+                        );
+                        ui.label(
+                            RichText::new(&tr.template)
+                                .monospace()
+                                .size(10.0)
+                                .color(theme::MUTED),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
+                        if ui.add(theme::action("X", vec2(26.0, btn_h))).clicked() {
+                            actions.select_entity = Some(Selection::None);
+                        }
+                    });
+                });
+
+                let owner_txt = if tr.owner_name.is_empty() {
+                    "Fired by: Unknown".to_owned()
+                } else if tr.owner_from_wire {
+                    format!("Fired by: {} (wire)", tr.owner_name)
+                } else {
+                    format!("Likely fired by: {} (inferred)", tr.owner_name)
+                };
+                ui.label(
+                    RichText::new(owner_txt)
+                        .monospace()
+                        .size(11.0)
+                        .color(theme::SELECTED_ACCENT),
+                );
+                let dist = tr.distance_flown_m(st.current_tick).round() as u32;
+                ui.label(
+                    RichText::new(format!(
+                        "Launch: {origin_grid} @ {} · Flight: {dist}m",
+                        replay.elapsed_clock_at_tick(tr.spawn_tick)
+                    ))
+                    .monospace()
+                    .size(10.5)
+                    .color(theme::TEXT),
+                );
+
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(theme::tile(true, "JUMP TO LAUNCH", vec2(110.0, btn_h)))
+                        .clicked()
+                    {
+                        actions.jump_to_event = Some((
+                            tr.spawn_tick,
+                            Some((f32::from(tr.spawn_pos.x), f32::from(tr.spawn_pos.z))),
+                        ));
+                    }
+                    if tr.owner_from_wire
+                        && world.players.contains_key(&tr.owner_player_id)
+                        && ui
+                            .add(theme::action("INSPECT SHOOTER", vec2(115.0, btn_h)))
+                            .clicked()
+                    {
+                        actions.select_entity = Some(Selection::Player(tr.owner_player_id));
+                        if let Some(p) = world.players.get(&tr.owner_player_id) {
+                            if p.has_pos {
+                                actions.focus_world =
+                                    Some((f32::from(p.pos.x), f32::from(p.pos.z), true));
+                            }
+                        }
+                    }
+                });
+            }
         }
         Selection::None => {}
     }
@@ -2327,6 +2462,64 @@ fn draw_assets_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
                 }
             }
 
+            // Active Placed Ordnance (Mines, IEDs, C4, Claymores, Traps)
+            let mut active_ord = replay.events.active_placed_ordnance(st.current_tick);
+            if !active_ord.is_empty() {
+                active_ord.sort_by(|a, b| {
+                    a.team
+                        .as_wire()
+                        .cmp(&b.team.as_wire())
+                        .then(b.placed_tick().cmp(&a.placed_tick()))
+                });
+                ui.add_space(6.0);
+                theme::section_header(ui, &format!("ACTIVE MINES & IEDS ({})", active_ord.len()));
+                ui.add_space(4.0);
+                for tr in active_ord {
+                    let pos = tr.position_at_tick(st.current_tick);
+                    let grid = world_to_pr_grid(
+                        f32::from(pos.x),
+                        f32::from(pos.z),
+                        replay.details.map_size_km,
+                    )
+                    .unwrap_or_else(|| "---".to_owned());
+                    let display = st
+                        .catalog
+                        .projectile_display_name(&tr.template, tr.proj_type.display_label());
+                    let planter = if tr.owner_name.is_empty() {
+                        "Unknown"
+                    } else {
+                        &tr.owner_name
+                    };
+                    let lbl = format!(
+                        "[{}] {display} · {planter} · {grid}",
+                        tr.ordnance_class.category_tag()
+                    );
+                    let armed = format_armed_duration(
+                        tr.armed_duration_secs(st.current_tick, replay.details.demo_time_per_tick),
+                    );
+                    let r = draw_ellipsized_row_button(
+                        ui,
+                        ("asset_ord", tr.track_id),
+                        &lbl,
+                        content_w,
+                        row_h,
+                    )
+                    .on_hover_text(format!(
+                        "Placed @ {} · Armed: {armed}\nTemplate: {}",
+                        replay.elapsed_clock_at_tick(tr.placed_tick()),
+                        tr.template
+                    ));
+                    record_max_x(&mut actions.scroll_widget_max_x, r.rect.right());
+                    if r.clicked() {
+                        actions.select_entity = Some(Selection::Projectile(tr.track_id));
+                        actions.focus_world = Some((f32::from(pos.x), f32::from(pos.z), true));
+                        if st.is_mobile {
+                            actions.close_mobile_sheet = true;
+                        }
+                    }
+                }
+            }
+
             // Flags
             if !world.flags.is_empty() {
                 ui.add_space(6.0);
@@ -2436,6 +2629,7 @@ fn draw_layers_tab(ui: &mut Ui, st: &mut InspectorState<'_>, actions: &mut Inspe
                 flag(&mut st.layers.draw_dod, "DOD");
                 flag(&mut st.layers.draw_sl_orders, "ORDERS");
                 flag(&mut st.layers.draw_projectiles, "PROJ");
+                flag(&mut st.layers.draw_mines_ieds, "MINES/IED");
                 flag(&mut st.layers.draw_projectile_trails, "PROJ TRAILS");
                 flag(&mut st.layers.draw_air_height, "AIR ALT");
                 flag(&mut st.layers.draw_pr_grid, "PR GRID");

@@ -6,7 +6,7 @@ use crate::catalog::{is_climbing_vehicle, is_flying_vehicle, is_uav_vehicle, res
 use crate::diagnostics::{Diagnostic, ParseReport};
 use crate::events::{
     ChatEvent, EventIndex, FlagCaptureEvent, FobEvent, KillEvent, KitAllocationEvent,
-    ProjectileTrack, ReviveEvent, ScoreboardRow, VehicleDestroyedEvent,
+    OrdnanceClass, ProjectileTrack, ReviveEvent, ScoreboardRow, VehicleDestroyedEvent,
 };
 use crate::protocol::{
     decode_team_squad, slice_frames, ChatChannel, DodPolygon, FrameRef, Opcode, PlayerUpdateFlags,
@@ -162,12 +162,16 @@ impl Replay {
             }
         }
 
-        // Close out any projectiles still in-flight at end of recording.
+        // Close out any projectiles still active at end of recording (leaving `removed_tick = None`).
         for track_idx in active_proj_tracks.into_values() {
             if let Some(tr) = events.projectile_tracks.get_mut(track_idx) {
                 tr.end_tick = current_tick;
             }
         }
+
+        // Correlate removed placed ordnance (mines, IEDs, C4, traps) with kills or vehicle
+        // destructions within ~2 seconds to detect true detonations vs. clears/despawns.
+        correlate_placed_ordnance_detonations(&mut events, details.demo_time_per_tick);
 
         report.total_ticks = current_tick;
         report.keyframe_count = keyframes.len();
@@ -1143,19 +1147,24 @@ fn apply_state_frame(
                 if let Some(prev_idx) = active.remove(&id) {
                     if let Some(tr) = ev.projectile_tracks.get_mut(prev_idx) {
                         tr.end_tick = current_tick;
+                        tr.removed_tick = Some(current_tick);
                     }
                 }
                 let track_id = ev.projectile_tracks.len();
+                let ordnance_class = OrdnanceClass::classify(&template, proj_type);
                 ev.projectile_tracks.push(ProjectileTrack {
                     track_id,
                     wire_id: id,
                     spawn_tick: current_tick,
                     end_tick: current_tick,
+                    removed_tick: None,
+                    detonated_tick: None,
                     owner_player_id: player_id,
                     owner_name,
                     owner_from_wire,
                     team,
                     proj_type,
+                    ordnance_class,
                     template: template.clone(),
                     spawn_pos: pos,
                     last_yaw: yaw,
@@ -1222,6 +1231,7 @@ fn apply_state_frame(
                 if let Some(track_idx) = active.remove(&id) {
                     if let Some(tr) = ev.projectile_tracks.get_mut(track_idx) {
                         tr.end_tick = current_tick;
+                        tr.removed_tick = Some(current_tick);
                     }
                 }
             }
@@ -1356,4 +1366,78 @@ fn apply_state_frame(
         | Opcode::RoundEnd => {}
     }
     Ok(())
+}
+
+/// Correlates removed placed ordnance (mines, IEDs, C4, traps) with kill or vehicle destruction
+/// events within ±2 seconds so the UI can distinguish detonations from clears/despawns.
+fn correlate_placed_ordnance_detonations(events: &mut EventIndex, demo_time_per_tick: f32) {
+    let window = (2.0 / demo_time_per_tick.max(0.05)).round().max(4.0) as usize;
+    const BLAST_RADIUS_SQ: i64 = 45 * 45;
+
+    let near_pos = |a: Vec3i16, b: Vec3i16| -> bool {
+        let dx = i64::from(a.x) - i64::from(b.x);
+        let dz = i64::from(a.z) - i64::from(b.z);
+        dx * dx + dz * dz <= BLAST_RADIUS_SQ
+    };
+
+    for tr in &mut events.projectile_tracks {
+        if !tr.is_placed_ordnance() {
+            continue;
+        }
+        let Some(rem_t) = tr.removed_tick else {
+            continue;
+        };
+        let lo = rem_t.saturating_sub(window);
+        let hi = rem_t.saturating_add(window);
+        let last_p = tr.last_pos();
+        let tpl_low = tr.template.to_ascii_lowercase();
+        let tpl_stem = tpl_low
+            .strip_suffix("_timed_projectile")
+            .or_else(|| tpl_low.strip_suffix("_sec_projectile"))
+            .or_else(|| tpl_low.strip_suffix("_projectile"))
+            .unwrap_or(&tpl_low);
+
+        // 1. Check kills in [lo..=hi]
+        let k_start = events.kills.partition_point(|k| k.tick < lo);
+        let mut matched = false;
+        for k in &events.kills[k_start..] {
+            if k.tick > hi {
+                break;
+            }
+            let same_owner = tr.owner_from_wire && k.attacker_id == tr.owner_player_id;
+            let weap_low = k.weapon.to_ascii_lowercase();
+            let same_weap = !tpl_stem.is_empty()
+                && !weap_low.is_empty()
+                && (weap_low == tpl_stem
+                    || weap_low.starts_with(tpl_stem)
+                    || tpl_stem.starts_with(&weap_low));
+            let near_victim = k.victim_pos.is_some_and(|vp| near_pos(vp, last_p));
+            if same_weap || (same_owner && near_victim) {
+                matched = true;
+                break;
+            }
+        }
+
+        // 2. Check vehicle destructions in [lo..=hi]
+        if !matched {
+            let v_start = events.vehicles_destroyed.partition_point(|v| v.tick < lo);
+            for vd in &events.vehicles_destroyed[v_start..] {
+                if vd.tick > hi {
+                    break;
+                }
+                let same_owner = tr.owner_from_wire
+                    && vd.destroyer_known
+                    && vd.destroyer_id == tr.owner_player_id;
+                let near_veh = vd.vehicle_pos.is_some_and(|vp| near_pos(vp, last_p));
+                if same_owner || near_veh {
+                    matched = true;
+                    break;
+                }
+            }
+        }
+
+        if matched {
+            tr.detonated_tick = Some(rem_t);
+        }
+    }
 }

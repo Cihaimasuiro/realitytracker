@@ -14,9 +14,9 @@ use eframe::egui::{
 };
 use prdemo_assets::AssetCatalog;
 use prdemo_core::{
-    world_bearing_deg, world_distance_2d, world_to_pr_grid, InterpolatedWorld, ProjectileTrack,
-    Replay, SlOrderType, Team, Vec3i16, VehicleSeatSlot, WorldState, HEALTH_ERROR, HEALTH_WRECK,
-    PR_GRID_OFFSET_UV, PR_GRID_STEP_UV,
+    format_armed_duration, world_bearing_deg, world_distance_2d, world_to_pr_grid,
+    InterpolatedWorld, OrdnanceClass, ProjectileTrack, Replay, SlOrderType, Team, Vec3i16,
+    VehicleSeatSlot, WorldState, HEALTH_ERROR, HEALTH_WRECK, PR_GRID_OFFSET_UV, PR_GRID_STEP_UV,
 };
 use serde::{Deserialize, Serialize};
 
@@ -90,6 +90,7 @@ pub struct LayerSettings {
     pub draw_air_height: bool,
     pub draw_sl_orders: bool,
     pub draw_projectiles: bool,
+    pub draw_mines_ieds: bool,
     pub draw_projectile_trails: bool,
     pub draw_pr_grid: bool,
     pub clamp_to_map: bool,
@@ -113,6 +114,7 @@ impl Default for LayerSettings {
             draw_air_height: true,
             draw_sl_orders: false,
             draw_projectiles: true,
+            draw_mines_ieds: true,
             draw_projectile_trails: true,
             draw_pr_grid: false,
             clamp_to_map: true,
@@ -206,13 +208,23 @@ pub fn draw_map_canvas(ui: &mut Ui, ctx: &mut CanvasDrawContext<'_>) -> CanvasRe
     let canvas_rect = response.rect;
     let map_size_km = ctx.replay.details.map_size_km;
     let linger_ticks = ctx.replay.seconds_to_ticks(PROJECTILE_LINGER_SECS);
-    let visible_projs = if ctx.layers.draw_projectiles {
-        ctx.replay
-            .events
-            .visible_projectiles(ctx.current_tick, linger_ticks)
-    } else {
-        Vec::new()
-    };
+    let visible_projs: Vec<&ProjectileTrack> =
+        if ctx.layers.draw_projectiles || ctx.layers.draw_mines_ieds {
+            ctx.replay
+                .events
+                .visible_projectiles(ctx.current_tick, linger_ticks)
+                .into_iter()
+                .filter(|tr| {
+                    if tr.is_placed_ordnance() {
+                        ctx.layers.draw_mines_ieds
+                    } else {
+                        ctx.layers.draw_projectiles
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
 
     // --- 1. Input handling (strictly gated when overlay/dropdown/sheet/scoreboard is open) ---
     if !ctx.overlay_blocks_input {
@@ -323,8 +335,8 @@ pub fn draw_map_canvas(ui: &mut Ui, ctx: &mut CanvasDrawContext<'_>) -> CanvasRe
         draw_pinned_player_ring(&painter, canvas_rect, map_size_km, scale, pin_id, ctx);
     }
 
-    // Projectiles + Launch Origin Trails
-    if ctx.layers.draw_projectiles {
+    // Projectiles + Placed Ordnance (Mines / IEDs / C4 / Traps)
+    if !visible_projs.is_empty() {
         draw_projectiles(
             &painter,
             canvas_rect,
@@ -653,12 +665,17 @@ fn pick_entity(
     let mut best_dist_sq = hit_radius * hit_radius;
     let mut best = Selection::None;
 
-    // 1. Check active/lingering projectiles (tip OR trajectory polyline) with generous radius
-    if ctx.layers.draw_projectiles {
+    // 1. Check active/lingering projectiles & placed ordnance (mines/IEDs)
+    if !visible_projs.is_empty() {
         for &tr in visible_projs {
             let tip = projectile_screen_tip(tr, canvas_rect, map_size_km, ctx);
             let mut d2 = tip.distance_sq(click_pos);
-            if tr.proj_type.is_flight_ordnance() && ctx.layers.draw_projectile_trails {
+            let has_trail = if tr.is_placed_ordnance() {
+                tr.moved_beyond_m(ctx.current_tick, 5.0)
+            } else {
+                tr.proj_type.is_flight_ordnance() && ctx.layers.draw_projectile_trails
+            };
+            if has_trail {
                 let spawn_s = ctx.camera.world_to_screen(
                     canvas_rect,
                     map_size_km,
@@ -918,36 +935,84 @@ fn draw_hover_tooltip(
             else {
                 return;
             };
-            let linger_tag = if tr.is_lingering(ctx.current_tick) {
-                " [IMPACTED]"
-            } else {
-                ""
-            };
-            lines.push((
-                format!("{}{linger_tag}", tr.proj_type.display_label()),
-                theme::team_color(tr.team),
-                true,
-            ));
-            let owner_line = if tr.owner_name.is_empty() {
-                "Fired by: Unknown".to_owned()
-            } else if tr.owner_from_wire {
-                format!("Fired by: {}", tr.owner_name)
-            } else {
-                format!("Likely fired by: {}", tr.owner_name)
-            };
-            lines.push((owner_line, theme::SELECTED_ACCENT, false));
-            let dist = tr.distance_flown_m(ctx.current_tick).round() as u32;
+            let display_name = ctx
+                .catalog
+                .projectile_display_name(&tr.template, tr.proj_type.display_label());
             let origin_grid = world_to_pr_grid(
                 f32::from(tr.spawn_pos.x),
                 f32::from(tr.spawn_pos.z),
                 map_size_km,
             )
             .unwrap_or_else(|| "---".to_owned());
-            lines.push((
-                format!("Flight: {dist}m · Launch: {origin_grid} · {}", tr.template),
-                theme::MUTED,
-                false,
-            ));
+
+            if tr.is_placed_ordnance() {
+                let status_tag = if tr.detonated_tick.is_some_and(|t| ctx.current_tick >= t) {
+                    " [DETONATED]"
+                } else if tr.is_lingering(ctx.current_tick) {
+                    " [CLEARED]"
+                } else {
+                    ""
+                };
+                lines.push((
+                    format!(
+                        "{display_name}  [{}]{status_tag}",
+                        tr.ordnance_class.category_tag()
+                    ),
+                    theme::team_color(tr.team),
+                    true,
+                ));
+                let planter_line = if tr.owner_name.is_empty() {
+                    "Placed by: Unknown".to_owned()
+                } else if tr.owner_from_wire {
+                    format!("Placed by: {}", tr.owner_name)
+                } else {
+                    format!("Likely placed by: {}", tr.owner_name)
+                };
+                lines.push((planter_line, theme::SELECTED_ACCENT, false));
+                let placed_clock = ctx.replay.elapsed_clock_at_tick(tr.placed_tick());
+                let armed_str = format_armed_duration(
+                    tr.armed_duration_secs(ctx.current_tick, ctx.replay.details.demo_time_per_tick),
+                );
+                let moved_str = if tr.moved_beyond_m(ctx.current_tick, 5.0) {
+                    let dist = tr.distance_flown_m(ctx.current_tick).round() as u32;
+                    format!(" · Moved: {dist}m")
+                } else {
+                    String::new()
+                };
+                lines.push((
+                    format!(
+                        "Placed: {origin_grid} @ {placed_clock} · Armed: {armed_str}{moved_str}"
+                    ),
+                    theme::TEXT,
+                    false,
+                ));
+                lines.push((tr.template.clone(), theme::MUTED, false));
+            } else {
+                let linger_tag = if tr.is_lingering(ctx.current_tick) {
+                    " [IMPACTED]"
+                } else {
+                    ""
+                };
+                lines.push((
+                    format!("{display_name}{linger_tag}"),
+                    theme::team_color(tr.team),
+                    true,
+                ));
+                let owner_line = if tr.owner_name.is_empty() {
+                    "Fired by: Unknown".to_owned()
+                } else if tr.owner_from_wire {
+                    format!("Fired by: {}", tr.owner_name)
+                } else {
+                    format!("Likely fired by: {}", tr.owner_name)
+                };
+                lines.push((owner_line, theme::SELECTED_ACCENT, false));
+                let dist = tr.distance_flown_m(ctx.current_tick).round() as u32;
+                lines.push((
+                    format!("Flight: {dist}m · Launch: {origin_grid} · {}", tr.template),
+                    theme::MUTED,
+                    false,
+                ));
+            }
         }
         HoveredEntity::Fob(id) => {
             let Some(f) = ctx.state.fobs.get(&id) else {
@@ -2152,8 +2217,17 @@ fn draw_projectiles(
             Color32::from_rgba_unmultiplied(base_tint.r(), base_tint.g(), base_tint.b(), alpha);
         let tip = projectile_screen_tip(tr, canvas, map_size_km, ctx);
 
-        // Draw flight trajectory trail & launch origin marker
-        if tr.proj_type.is_flight_ordnance() && (ctx.layers.draw_projectile_trails || is_selected) {
+        // Draw trajectory trail:
+        // - Flying projectiles: draw whenever `draw_projectile_trails` or selected.
+        // - Placed ordnance (mines/IEDs/C4): suppress stationary trails; draw only if it actually
+        //   moved > 5m (e.g., a vehicle-mounted bomb car).
+        let should_draw_trail = if tr.is_placed_ordnance() {
+            tr.moved_beyond_m(ctx.current_tick, 5.0)
+                && (ctx.layers.draw_projectile_trails || is_selected)
+        } else {
+            tr.proj_type.is_flight_ordnance() && (ctx.layers.draw_projectile_trails || is_selected)
+        };
+        if should_draw_trail {
             let samples = tr.samples_up_to(ctx.current_tick);
             let mut pts: Vec<Pos2> = samples
                 .iter()
@@ -2212,22 +2286,79 @@ fn draw_projectiles(
             }
         }
 
-        // Draw projectile sprite / marker at tip
+        // Draw projectile / placed ordnance sprite at tip
         let yaw_deg = ctx
             .interp
             .projectiles
             .iter()
             .find(|p| p.id == tr.wire_id && !is_lingering)
             .map_or(f32::from(tr.last_yaw), |p| p.yaw);
-        let angle = if tr.proj_type.should_rotate() {
+        let angle = if tr.ordnance_class.should_rotate(tr.proj_type) {
             yaw_deg.to_radians()
         } else {
             0.0
         };
         let sz = if is_selected { 20.0 } else { 16.0 } * scale;
-        let painted = tr.proj_type.icon_name().is_some_and(|icon| {
-            paint_atlas_sprite(painter, ctx, icon, tip, Vec2::splat(sz), angle, tint)
-        });
+
+        // Distinct dark halo + class-coded frame for placed ordnance so IEDs, AT mines,
+        // AP mines/traps, and C4 stand out clearly over bright desert/urban terrain.
+        if tr.is_placed_ordnance() {
+            let halo_alpha = (u16::from(alpha) * 4 / 5) as u8;
+            let halo_bg = Color32::from_rgba_unmultiplied(0x08, 0x0B, 0x0E, halo_alpha);
+            let accent = match tr.ordnance_class {
+                OrdnanceClass::Ied => Color32::from_rgba_unmultiplied(0xF5, 0x9E, 0x0B, alpha),
+                OrdnanceClass::AtMine => tint,
+                OrdnanceClass::ApMineOrTrap => {
+                    Color32::from_rgba_unmultiplied(0xE8, 0x6A, 0x45, alpha)
+                }
+                OrdnanceClass::C4Explosive => {
+                    Color32::from_rgba_unmultiplied(0xFF, 0xD1, 0x66, alpha)
+                }
+                _ => tint,
+            };
+            let r = sz * 0.52;
+            match tr.ordnance_class {
+                OrdnanceClass::Ied | OrdnanceClass::C4Explosive => {
+                    let poly = vec![
+                        pos2(tip.x, tip.y - r),
+                        pos2(tip.x + r, tip.y),
+                        pos2(tip.x, tip.y + r),
+                        pos2(tip.x - r, tip.y),
+                    ];
+                    painter.add(Shape::convex_polygon(
+                        poly,
+                        halo_bg,
+                        Stroke::new(1.2, accent),
+                    ));
+                }
+                OrdnanceClass::AtMine => {
+                    painter.rect(
+                        Rect::from_center_size(tip, Vec2::splat(sz * 0.92)),
+                        CornerRadius::ZERO,
+                        halo_bg,
+                        Stroke::new(1.2, accent),
+                        StrokeKind::Outside,
+                    );
+                }
+                _ => {
+                    painter.circle_filled(tip, r, halo_bg);
+                    painter.circle_stroke(tip, r, Stroke::new(1.1, accent));
+                }
+            }
+        }
+
+        let icon_tint =
+            if tr.is_placed_ordnance() && tr.ordnance_class == OrdnanceClass::Ied && !is_selected {
+                Color32::from_rgba_unmultiplied(0xFF, 0xD1, 0x66, alpha)
+            } else {
+                tint
+            };
+        let painted = tr
+            .ordnance_class
+            .icon_name(tr.proj_type)
+            .is_some_and(|icon| {
+                paint_atlas_sprite(painter, ctx, icon, tip, Vec2::splat(sz), angle, icon_tint)
+            });
         if !painted {
             let r = 4.0 * scale;
             painter.line_segment(

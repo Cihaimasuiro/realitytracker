@@ -160,12 +160,13 @@ impl AssetCatalog {
         }
     }
 
-    /// Resolves any raw PR:BF2 weapon/turret/vehicle template to a clean human-readable name.
+    /// Resolves any raw PR:BF2 weapon/turret/vehicle/projectile template to a clean human-readable name.
     ///
     /// Order:
-    /// 1. Exact PR:BF2 v1.9.0.1 `GenericFireArm` / localization display name from `assets_manifest.json`.
-    /// 2. Matching vehicle display name (for vehicle roadkills / hull kills).
-    /// 3. Deterministic fallback formatter stripping faction/class prefixes (`usrif_`, `insrg_`, etc.).
+    /// 1. Exact PR:BF2 v1.9.0.1 `GenericFireArm` / `projectileTemplate` / localization name in `assets_manifest.json`.
+    /// 2. Stripped `_projectile` / `_timed_projectile` / `_sec_projectile` stem in `assets_manifest.json`.
+    /// 3. Matching vehicle display name (for vehicle roadkills / hull kills).
+    /// 4. Deterministic fallback formatter stripping faction/class prefixes (`usrif_`, `insrg_`, `usmin_`, etc.).
     #[must_use]
     pub fn weapon_display_name(&self, raw_template: &str) -> String {
         let trimmed = raw_template.trim();
@@ -178,12 +179,33 @@ impl AssetCatalog {
                 return name.clone();
             }
         }
+        for suffix in ["_timed_projectile", "_sec_projectile", "_projectile"] {
+            if let Some(stem) = lower.strip_suffix(suffix) {
+                if let Some(name) = self.weapons.get(stem) {
+                    if !name.is_empty() {
+                        return name.clone();
+                    }
+                }
+            }
+        }
         if let Some(v) = self.vehicles.get(&lower) {
             if !v.hud_name.is_empty() && !v.hud_name.eq_ignore_ascii_case(&lower) {
                 return v.hud_name.clone();
             }
         }
         format_fallback_weapon_name(&lower)
+    }
+
+    /// Resolves a `PROJ_ADD` projectile template to its specific PR:BF2 display name before
+    /// falling back to Protocol v3's coarse `ProjectileType` label.
+    #[must_use]
+    pub fn projectile_display_name(&self, raw_template: &str, fallback_label: &str) -> String {
+        let resolved = self.weapon_display_name(raw_template);
+        if resolved.is_empty() {
+            fallback_label.to_owned()
+        } else {
+            resolved
+        }
     }
 
     /// Resolves a kit template (`"us_medic_alt"`) to an atlas key (fallback `"kit_rifle"`).
@@ -227,12 +249,28 @@ impl AssetCatalog {
     }
 }
 
-/// Cleans unrecognized weapon/turret template IDs (e.g. `us_apc_aavp7a1_primarygun` -> `AAVP7A1 Primary Gun`).
+/// Cleans unrecognized weapon/turret/projectile template IDs
+/// (e.g. `us_apc_aavp7a1_primarygun` -> `AAVP7A1 Primary Gun`, `insrg_big_ied_projectile` -> `Big IED`).
 fn format_fallback_weapon_name(lower: &str) -> String {
     let mut s = lower;
+    for suffix in ["_timed_projectile", "_sec_projectile", "_projectile"] {
+        if let Some(rest) = s.strip_suffix(suffix) {
+            if !rest.is_empty() {
+                s = rest;
+                break;
+            }
+        }
+    }
     for prefix in [
         "deployable_",
         "stationary_",
+        "usmin_",
+        "rumin_",
+        "germin_",
+        "gbmin_",
+        "ukmin_",
+        "ushgr_",
+        "vnhgr_",
         "uslmg_",
         "usrif_",
         "ussht_",
@@ -293,6 +331,10 @@ fn format_fallback_weapon_name(lower: &str) -> String {
             "secondarygun" => "Secondary Gun".to_owned(),
             "coax" | "coaxial" => "Coax".to_owned(),
             "ied" => "IED".to_owned(),
+            "atmine" => "AT Mine".to_owned(),
+            "apmine" => "AP Mine".to_owned(),
+            "c4" => "C4".to_owned(),
+            "tnt" => "TNT".to_owned(),
             "atgm" => "ATGM".to_owned(),
             "tow" => "TOW".to_owned(),
             "rpg" => "RPG".to_owned(),
@@ -442,5 +484,36 @@ mod tests {
             catalog.weapon_display_name("us_apc_aavp7a1_primarygun"),
             "AAVP7A1 Primary Gun"
         );
+
+        // PR v1.9.0.1 projectileTemplate linkages (never overridden by coarse AP Mine fallback)
+        assert_eq!(
+            catalog.projectile_display_name("insrg_watercontainer_ied_projectile", "AP Mine"),
+            "Water Container IED"
+        );
+        assert_eq!(
+            catalog.projectile_display_name("insrg_big_ied_projectile", "AP Mine"),
+            "Big IED"
+        );
+        assert_eq!(
+            catalog.projectile_display_name("insgr_hgr_trap_projectile", "AP Mine"),
+            "Grenade Trap"
+        );
+        assert_eq!(
+            catalog.projectile_display_name("usmin_claymore_projectile", "AP Mine"),
+            "Claymore"
+        );
+        assert_eq!(
+            catalog.projectile_display_name("tm62m_mine_projectile", "AT Mine"),
+            "TM-62m Mine"
+        );
+        assert_eq!(
+            catalog.projectile_display_name("at_mine_projectile", "AT Mine"),
+            "M15 AT Mine"
+        );
+        assert_eq!(
+            catalog.projectile_display_name("c4_explosives_projectile", "C4"),
+            "C4 Explosives"
+        );
+        assert_eq!(catalog.projectile_display_name("", "ATGM"), "ATGM");
     }
 }

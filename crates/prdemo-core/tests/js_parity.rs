@@ -12,10 +12,11 @@ use flate2::write::{GzEncoder, ZlibEncoder};
 use flate2::Compression;
 use prdemo_core::catalog::{PR_V19_MAPS, VEHICLE_FALLBACKS};
 use prdemo_core::{
-    format_hms, format_hms_padded, lerp_angle_deg, lookup_map_size_km, lookup_vehicle_fallback,
-    parse_hms_seconds, resolve_kit_icon, world_bearing_deg, world_distance_2d, world_to_pr_grid,
-    world_to_uv, ChatChannel, CompressionKind, Diagnostic, Opcode, PlayerUpdateFlags,
-    ProjectileType, Replay, SlOrderType, Team, ICON_FALLBACK_MINI_STW_MG,
+    format_armed_duration, format_hms, format_hms_padded, lerp_angle_deg, lookup_map_size_km,
+    lookup_vehicle_fallback, parse_hms_seconds, resolve_kit_icon, world_bearing_deg,
+    world_distance_2d, world_to_pr_grid, world_to_uv, ChatChannel, CompressionKind, Diagnostic,
+    Opcode, OrdnanceClass, PlayerUpdateFlags, ProjectileType, Replay, SlOrderType, Team,
+    ICON_FALLBACK_MINI_STW_MG,
 };
 use serde::Deserialize;
 
@@ -1068,4 +1069,141 @@ fn v21_combat_forensics_grid_projectiles_trails_and_scoreboard() {
         !trail.is_empty(),
         "player movement trail should sample coordinates"
     );
+}
+
+#[test]
+fn placed_ordnance_classification_and_detonation_tracking() {
+    // Placed explosives: specific template overrides coarse Protocol v3 `ProjectileType::MineVictimAp`
+    assert_eq!(
+        OrdnanceClass::classify(
+            "insrg_watercontainer_ied_projectile",
+            ProjectileType::MineVictimAp
+        ),
+        OrdnanceClass::Ied
+    );
+    assert!(OrdnanceClass::Ied.is_placed_ordnance());
+    assert_eq!(OrdnanceClass::Ied.category_tag(), "IED");
+
+    assert_eq!(
+        OrdnanceClass::classify("insrg_mine_ied_projectile", ProjectileType::MineVictimAt),
+        OrdnanceClass::Ied
+    );
+    assert_eq!(
+        OrdnanceClass::classify("tm62m_mine_projectile", ProjectileType::MineVictimAt),
+        OrdnanceClass::AtMine
+    );
+    assert!(OrdnanceClass::AtMine.is_placed_ordnance());
+    assert_eq!(
+        OrdnanceClass::classify("insgr_hgr_trap_projectile", ProjectileType::MineVictimAp),
+        OrdnanceClass::ApMineOrTrap
+    );
+    assert_eq!(
+        OrdnanceClass::classify("usmin_claymore_projectile", ProjectileType::MineRemoteAp),
+        OrdnanceClass::ApMineOrTrap
+    );
+    assert_eq!(
+        OrdnanceClass::classify("c4_explosives_projectile", ProjectileType::C4Small),
+        OrdnanceClass::C4Explosive
+    );
+    assert!(OrdnanceClass::C4Explosive.is_placed_ordnance());
+
+    // Flying munitions remain non-placed projectiles
+    assert_eq!(
+        OrdnanceClass::classify("us_tow_projectile", ProjectileType::Atgm),
+        OrdnanceClass::Missile
+    );
+    assert!(!OrdnanceClass::Missile.is_placed_ordnance());
+    assert_eq!(
+        OrdnanceClass::classify("rpg7_heat_projectile", ProjectileType::AtLight),
+        OrdnanceClass::Rocket
+    );
+    assert!(!OrdnanceClass::Rocket.is_placed_ordnance());
+    assert_eq!(
+        OrdnanceClass::classify("mortar_81mm_he_projectile", ProjectileType::Mortar),
+        OrdnanceClass::Mortar
+    );
+    assert!(!OrdnanceClass::Mortar.is_placed_ordnance());
+
+    // Armed duration formatting
+    assert_eq!(format_armed_duration(45.2), "45s");
+    assert_eq!(format_armed_duration(22.0 * 60.0 + 33.0), "22m 33s");
+    assert_eq!(format_armed_duration(3665.0), "1h 01m 05s");
+
+    // End-to-end binary replay test: IED placed at tick 1, sits armed, then detonates on Kill + ProjRemove at tick 3
+    let mut raw = Vec::new();
+    let hdr = build_server_details(100, 14_400, 300, "zakho", 1_700_000_000, Some(2.0));
+    push_frame(&mut raw, Opcode::ServerDetails.as_u8(), &hdr);
+
+    // Players: planter (id 1, OPFOR) + victim (id 2, BLUFOR)
+    let mut p_add = Vec::new();
+    for (id, name) in [(1u8, "naJIaTeH4uk"), (2u8, "TargetPlayer")] {
+        p_add.push(id);
+        p_add.extend_from_slice(name.as_bytes());
+        p_add.push(0);
+        p_add.push(0); // hash
+        p_add.push(0); // ip
+    }
+    push_frame(&mut raw, Opcode::PlayerAdd.as_u8(), &p_add);
+
+    // Tick 1: initial tick; PR emits `0x90..=0x92` projectile frames right after the Tick marker
+    // of the tick they belong to (`slice_frames` re-attaches them before `last_tick_index`).
+    push_frame(&mut raw, Opcode::Tick.as_u8(), &[10]);
+    push_frame(&mut raw, Opcode::Tick.as_u8(), &[10]);
+    let mut ied_add = Vec::new();
+    ied_add.extend_from_slice(&42u16.to_le_bytes());
+    ied_add.push(1);
+    ied_add.push(ProjectileType::MineVictimAp.as_wire());
+    ied_add.extend_from_slice(b"insrg_watercontainer_ied_projectile\0");
+    ied_add.extend_from_slice(&0i16.to_le_bytes());
+    ied_add.extend_from_slice(&100i16.to_le_bytes());
+    ied_add.extend_from_slice(&10i16.to_le_bytes());
+    ied_add.extend_from_slice(&200i16.to_le_bytes());
+    push_frame(&mut raw, Opcode::ProjAdd.as_u8(), &ied_add);
+
+    let mut atgm_add = Vec::new();
+    atgm_add.extend_from_slice(&43u16.to_le_bytes());
+    atgm_add.push(2);
+    atgm_add.push(ProjectileType::Atgm.as_wire());
+    atgm_add.extend_from_slice(b"us_tow_projectile\0");
+    atgm_add.extend_from_slice(&90i16.to_le_bytes());
+    atgm_add.extend_from_slice(&0i16.to_le_bytes());
+    atgm_add.extend_from_slice(&20i16.to_le_bytes());
+    atgm_add.extend_from_slice(&0i16.to_le_bytes());
+    push_frame(&mut raw, Opcode::ProjAdd.as_u8(), &atgm_add);
+
+    // Tick 2 -> 3: IED still armed; ATGM moves 120m
+    push_frame(&mut raw, Opcode::Tick.as_u8(), &[20]);
+    let mut atgm_upd = Vec::new();
+    atgm_upd.extend_from_slice(&43u16.to_le_bytes());
+    atgm_upd.extend_from_slice(&90i16.to_le_bytes());
+    atgm_upd.extend_from_slice(&120i16.to_le_bytes());
+    atgm_upd.extend_from_slice(&20i16.to_le_bytes());
+    atgm_upd.extend_from_slice(&0i16.to_le_bytes());
+    push_frame(&mut raw, Opcode::ProjUpdate.as_u8(), &atgm_upd);
+
+    // Tick 3: Kill by insrg_watercontainer_ied + ProjRemove(42)
+    let mut kill = vec![1, 2];
+    kill.extend_from_slice(b"insrg_watercontainer_ied\0");
+    push_frame(&mut raw, Opcode::Kill.as_u8(), &kill);
+    push_frame(&mut raw, Opcode::Tick.as_u8(), &[20]);
+    push_frame(&mut raw, Opcode::ProjRemove.as_u8(), &42u16.to_le_bytes());
+    push_frame(&mut raw, Opcode::RoundEnd.as_u8(), &[]);
+
+    let replay = Replay::parse(&raw).expect("parse synthetic IED replay");
+    assert_eq!(replay.events.projectile_tracks.len(), 2);
+
+    let ied = &replay.events.projectile_tracks[0];
+    assert_eq!(ied.ordnance_class, OrdnanceClass::Ied);
+    assert!(ied.is_placed_ordnance());
+    assert_eq!(ied.placed_tick(), 1);
+    assert_eq!(ied.removed_tick, Some(3));
+    assert_eq!(ied.detonated_tick, Some(3));
+    assert!(!ied.moved_beyond_m(2, 5.0));
+    assert_eq!(replay.events.active_placed_ordnance(2).len(), 1);
+    assert_eq!(replay.events.active_placed_ordnance(3).len(), 0);
+
+    let atgm = &replay.events.projectile_tracks[1];
+    assert_eq!(atgm.ordnance_class, OrdnanceClass::Missile);
+    assert!(!atgm.is_placed_ordnance());
+    assert!(atgm.moved_beyond_m(2, 5.0));
 }

@@ -19,8 +19,9 @@ pub use catalog::{
 };
 pub use diagnostics::{Diagnostic, ParseReport};
 pub use events::{
-    Bookmark, ChatEvent, EventIndex, FlagCaptureEvent, FobEvent, KillEvent, KitAllocationEvent,
-    PlayerCombatProfile, ProjectileTrack, ReviveEvent, ScoreboardRow, VehicleDestroyedEvent,
+    format_armed_duration, Bookmark, ChatEvent, EventIndex, FlagCaptureEvent, FobEvent, KillEvent,
+    KitAllocationEvent, OrdnanceClass, PlayerCombatProfile, ProjectileTrack, ReviveEvent,
+    ScoreboardRow, VehicleDestroyedEvent,
 };
 pub use protocol::{
     ChatChannel, DodPolygon, Opcode, PlayerUpdateFlags, PrVersion, ProjectileType, ServerDetails,

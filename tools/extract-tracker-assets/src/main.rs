@@ -383,9 +383,12 @@ fn load_english_localization(mod_dir: &Path) -> HashMap<String, String> {
 }
 
 /// Scans EVERY `GenericFireArm` `.tweak` across weapons/vehicles/common archives plus English `.utxt`
-/// localization to build a clean lowercase `weapon_template -> readable display name` catalog.
+/// localization to build a clean lowercase `weapon_or_projectile_template -> readable display name`
+/// catalog (including `ObjectTemplate.projectileTemplate` linkages for mines, IEDs, C4, claymores,
+/// rockets, missiles, and mortars).
 fn scan_all_pr_weapons(mod_dir: &Path, loc: &HashMap<String, String>) -> BTreeMap<String, String> {
     let mut out: BTreeMap<String, String> = BTreeMap::new();
+    let mut proj_links: Vec<(String, String)> = Vec::new();
     for zname in [
         "objects_weapons_server.zip",
         "objects_vehicles_server.zip",
@@ -445,6 +448,13 @@ fn scan_all_pr_weapons(mod_dir: &Path, loc: &HashMap<String, String>) -> BTreeMa
                                 }
                             }
                         }
+                    } else if low.starts_with("objecttemplate.projectiletemplate ") {
+                        if let Some(proj_tpl) = ls.split_whitespace().nth(1) {
+                            let pt = proj_tpl.trim().to_ascii_lowercase();
+                            if !pt.is_empty() {
+                                proj_links.push((pt, tpl.clone()));
+                            }
+                        }
                     }
                 }
             }
@@ -459,6 +469,22 @@ fn scan_all_pr_weapons(mod_dir: &Path, loc: &HashMap<String, String>) -> BTreeMa
                     out.entry(tpl.to_owned()).or_insert_with(|| v.clone());
                 }
             }
+        }
+    }
+
+    // Link every `projectileTemplate` to its parent weapon's localized display name (preferring
+    // shortest canonical weapon template name so e.g. `c4_large` wins over `c4_large_ru_idx6`).
+    proj_links.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then(a.1.len().cmp(&b.1.len()))
+            .then(a.1.cmp(&b.1))
+    });
+    for (proj_tpl, weapon_tpl) in proj_links {
+        if out.contains_key(&proj_tpl) {
+            continue;
+        }
+        if let Some(display) = out.get(&weapon_tpl).cloned() {
+            out.insert(proj_tpl, display);
         }
     }
     out
